@@ -411,12 +411,27 @@ pub fn check<O: Operation>(fields: &Value) -> serde_json::Result<()> {
 /// Whether a content type is the one of the contract, with every parameter it has there. The
 /// server can add others, such as a charset.
 fn fits(declared: &str, found: &str) -> bool {
-    let parts = |text: &str| -> Vec<String> {
-        let parts = text.split(';').map(|part| part.trim().replace('"', ""));
-        parts.map(|part| part.to_ascii_lowercase()).collect()
-    };
-    let (declared, found) = (parts(declared), parts(found));
+    let (declared, found) = (media_type(declared), media_type(found));
     declared[0] == found[0] && declared[1..].iter().all(|part| found[1..].contains(part))
+}
+
+/// The type and each parameter of a content type, in lower case and without quotes.
+fn media_type(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut part = String::new();
+    let mut is_quoted = false;
+    let mut characters = text.chars().map(|character| character.to_ascii_lowercase());
+    while let Some(character) = characters.next() {
+        match character {
+            '"' => is_quoted = !is_quoted,
+            '\\' if is_quoted => part.extend(characters.next()),
+            ';' if !is_quoted => parts.push(std::mem::take(&mut part)),
+            ' ' | '\t' if !is_quoted => {}
+            _ => part.push(character),
+        }
+    }
+    parts.push(part);
+    parts
 }
 
 /// The texts of one value or a list of them, as they go in an address or a header.

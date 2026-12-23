@@ -357,7 +357,7 @@ fn only_an_answer_of_the_contract_ends_with_0() {
     let nothing: &[&str] = &["pets", "wake", "--yes"];
     let feed: &[&str] = &["calendar", "get", "t"];
     let calendar =
-        "200 OK\r\netag: e\r\nlast-modified: l\r\ncontent-type: Text/Calendar; charset=\"UTF-8\"";
+        "200 OK\r\netag: e\r\nlast-modified: l\r\ncontent-type: Text/Calendar; charset=\"UTF\\-8\"";
     let unknown = "which the contract doesn't have";
     let no_body = "can't be read: it has no body";
     let extra_body = "can't be read: the contract has no body for it";
@@ -414,6 +414,11 @@ fn only_an_answer_of_the_contract_ends_with_0() {
                     "200 OK\r\ncontent-type: text/calendar; charset=latin1",
                     "BEGIN:VCALENDAR",
                     "its content type is text/calendar; charset=latin1",
+                ),
+                (
+                    "200 OK\r\ncontent-type: text/calendar; note=\"; charset=utf-8\"",
+                    "BEGIN:VCALENDAR",
+                    "its content type is text/calendar; note=",
                 ),
                 (
                     "200 OK\r\ncontent-type: text/calendar",

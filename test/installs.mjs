@@ -10,9 +10,10 @@ const expected = { ...read("locked.json"), [own]: { integrity } };
 const installed = read("package-lock.json");
 assert.ok(installed[own], "npm didn't install the package.");
 for (const [path, found] of Object.entries(installed)) {
+	assert.ok(expected[path], `${path} isn't in the lockfile.`);
 	assert.equal(
 		found.integrity,
-		expected[path]?.integrity,
+		expected[path].integrity,
 		`${path} isn't the file it has to be.`,
 	);
 }
