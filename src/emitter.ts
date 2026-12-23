@@ -41,7 +41,7 @@ export async function $onEmit(
 	const files: Record<string, string> = {
 		"mod.rs": MODULE,
 		"types.rs": renderTypes(types),
-		"client.rs": renderClient(operations),
+		"client.rs": renderClient(operations, commands),
 		"commands.rs": renderCommands(commands),
 	};
 	for (const name of RUNTIME) {

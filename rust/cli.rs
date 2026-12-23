@@ -28,6 +28,8 @@ pub struct Command {
     /// The field that holds the items. Without one the list is the whole answer.
     pub items: Option<&'static str>,
     pub columns: &'static [&'static str],
+    /// What stands above each column.
+    pub heads: &'static [&'static str],
     pub failures: &'static [Failures],
     /// Where its answers have times, each with the statuses of its answer.
     pub times: &'static [((u16, u16), &'static Times)],
@@ -137,6 +139,8 @@ pub struct Argument {
     pub fallback: Option<&'static str>,
     /// The argument that sends `null`.
     pub cleared_by: Option<&'static str>,
+    /// The argument that sends a list without values, and its help.
+    pub emptied_by: Option<(&'static str, &'static str)>,
     /// The values, as JSON, with which the operation erases or sends nothing, and whether
     /// that goes for no value too.
     pub harmless: Option<(&'static [&'static str], bool)>,
@@ -448,7 +452,9 @@ impl Argument {
         if self.is_required && self.place == Place::Parameter {
             argument = argument.required(true);
         } else if self.is_required {
-            let others = self.cleared_by.into_iter().chain(["input"]);
+            let empty = self.emptied_by.map(|(name, _)| name);
+            let others = self.cleared_by.into_iter().chain(empty);
+            let others = others.chain(["input"]);
             argument = argument.required_unless_present_any(others);
         }
         if self.items.is_some() {
@@ -470,12 +476,25 @@ impl Argument {
         let clear = self
             .cleared_by
             .map(|name| flag(name, "Send null").conflicts_with(self.name));
-        std::iter::once(argument).chain(clear).collect()
+        let empty = self.emptied_by.map(|(name, help)| {
+            let others = self.cleared_by.into_iter().chain([self.name]);
+            flag(name, help).conflicts_with_all(others)
+        });
+        std::iter::once(argument)
+            .chain(clear)
+            .chain(empty)
+            .collect()
     }
 
     fn value(&self, matches: &ArgMatches) -> Result<Option<Value>, String> {
         if self.cleared_by.is_some_and(|name| matches.get_flag(name)) {
             return Ok(Some(Value::Null));
+        }
+        if self
+            .emptied_by
+            .is_some_and(|(name, _)| matches.get_flag(name))
+        {
+            return Ok(Some(Value::Array(Vec::new())));
         }
         let Some(values) = matches.get_many::<Value>(self.name) else {
             return Ok(None);
@@ -579,8 +598,7 @@ fn read_file(path: &str) -> Result<String, String> {
 }
 
 fn first_sentence(text: &str) -> String {
-    let paragraph = text.split("\n\n").next().unwrap_or_default();
-    let line = paragraph.replace('\n', " ");
+    let line = text.lines().next().unwrap_or_default();
     let end = line.find(". ").map_or(line.len(), |index| index + 1);
     line[..end].to_owned()
 }
@@ -637,7 +655,7 @@ impl Listing {
         let mut text = if command.columns.is_empty() {
             self.blocks(&items)
         } else {
-            self.table(command.columns, &items)
+            self.table(command, &items)
         };
         self.count += items.len();
         if !is_last {
@@ -665,11 +683,12 @@ impl Listing {
         items.iter().enumerate().map(block).collect()
     }
 
-    fn table(&mut self, columns: &[&str], items: &[Value]) -> String {
+    fn table(&mut self, command: &Command, items: &[Value]) -> String {
+        let columns = command.columns;
         let cells = |item: &Value| columns.iter().map(|name| shown(&item[*name])).collect();
         let mut rows: Vec<Vec<String>> = items.iter().map(cells).collect();
         if self.widths.is_empty() && !items.is_empty() {
-            rows.insert(0, columns.iter().map(|name| name.to_uppercase()).collect());
+            rows.insert(0, command.heads.iter().map(ToString::to_string).collect());
             self.widths = vec![0; columns.len()];
         }
         for row in &rows {

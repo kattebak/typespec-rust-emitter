@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { claimName, toFieldName, toPascalCase, toTypeName } from "./names.js";
+import {
+	claimName,
+	toFieldName,
+	toHead,
+	toPascalCase,
+	toTypeName,
+} from "./names.js";
 
 test("type and variant names become Pascal case", () => {
 	assert.equal(toPascalCase("UUID"), "Uuid");
@@ -21,6 +27,16 @@ test("field names become snake case and escape keywords", () => {
 	assert.equal(toFieldName("type"), "r#type");
 	assert.equal(toFieldName("self"), "self_");
 	assert.equal(toFieldName("2fa"), "n2fa");
+});
+
+test("a table head is words, with every letter", () => {
+	assert.equal(toHead("accountId"), "ACCOUNT ID");
+	assert.equal(toHead("dtStart"), "DT START");
+	assert.equal(toHead("imapTLSPort"), "IMAP TLS PORT");
+	assert.equal(toHead("full_path"), "FULL PATH");
+	assert.equal(toHead("$ref"), "REF");
+	assert.equal(toHead("prénomUsuel"), "PRÉNOM USUEL");
+	assert.equal(toHead("*"), "*");
 });
 
 test("a second claim on a name gets a suffix", () => {

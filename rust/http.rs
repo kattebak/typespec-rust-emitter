@@ -26,7 +26,10 @@ pub trait Operation: Serialize + serde::de::DeserializeOwned {
 /// How an operation becomes a request.
 #[derive(Debug)]
 pub struct Call {
+    /// What the contract calls it, which servers put in their logs.
     pub operation: &'static str,
+    /// What a person calls it: the command, or `operation` when it isn't one.
+    pub name: &'static str,
     pub method: &'static str,
     pub path: &'static str,
     /// Whether it changes nothing on the server, so that sending it twice does no harm.
@@ -140,8 +143,8 @@ impl Reply {
     /// What the log of the server knows this answer by.
     fn trace(&self) -> String {
         let id = self.header("x-correlation-id").unwrap_or("none");
-        let operation = self.call.operation;
-        format!("operation {operation}, correlation id {}", visible(id))
+        let name = self.call.name;
+        format!("\"{name}\", correlation id {}", visible(id))
     }
 }
 
@@ -185,11 +188,11 @@ impl<R> fmt::Display for Error<R> {
         match self {
             Self::Invalid(reason) => f.write_str(&visible(reason)),
             Self::Lost { call, source } if source.is_connect() => {
-                write!(f, "Can't reach the server for {}", call.operation)?;
+                write!(f, "Can't reach the server for \"{}\"", call.name)?;
                 write_causes(f, source)
             }
             Self::Lost { call, source } => {
-                write!(f, "The answer to {} got lost", call.operation)?;
+                write!(f, "The answer to \"{}\" got lost", call.name)?;
                 write_causes(f, source)?;
                 write_doubt(f, call)
             }
@@ -247,10 +250,10 @@ fn write_refusal(f: &mut fmt::Formatter<'_>, reply: &Reply) -> fmt::Result {
     }
     let is_unknown = reply.status == 404 && reply.form().is_none();
     if is_unknown || matches!(reply.status, 405 | 501) {
-        let operation = reply.call.operation;
+        let name = reply.call.name;
         return write!(
             f,
-            "The server doesn't know {operation}. It is older than this program."
+            "The server doesn't know \"{name}\". It is older than this program."
         );
     }
     let body: Value = reply.json().unwrap_or_default();

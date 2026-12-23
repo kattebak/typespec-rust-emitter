@@ -216,6 +216,26 @@ model Delayed {
   @failureCount lost: string[];
 }
 
+model Walk {
+  petIds?: string[];
+
+  @doc("""
+    Where to go, which can be
+    more than one place:
+    - the park, or
+      the yard
+    - the moon
+    """)
+  places?: string[];
+}
+
+@error
+model Taken {
+  @statusCode status: 409;
+  message: string;
+  pet: Pet;
+}
+
 @error
 model Refused {
   @statusCode status: 409;
@@ -272,6 +292,15 @@ interface Pets {
   @post
   @route("/feed")
   feed(): Fed | Queued;
+  @doc("""
+    Change who walks
+    and where.
+    
+    Nobody walks alone.
+    """)
+  @patch(#{ implicitOptionality: true })
+  @route("/walk")
+  walk(@body walk: Walk): Pet | Taken | NoContentResponse;
   @post
   @route("/wake")
   wake(): OkResponse;

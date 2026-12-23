@@ -12,10 +12,14 @@ const TAKEN_TYPES = new Set(
 	"BTreeMap Box Deserialize Option Self Serialize String Vec".split(" "),
 );
 
-function words(name: string): string[] {
+function spaced(name: string): string {
 	return name
 		.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
+}
+
+function words(name: string): string[] {
+	return spaced(name)
 		.split(/[^A-Za-z0-9]+/)
 		.filter((word) => word !== "");
 }
@@ -45,6 +49,14 @@ export function toFieldName(name: string): string {
 /** `accountId` gives `account-id`. */
 export function toKebabCase(name: string): string {
 	return words(name).join("-").toLowerCase();
+}
+
+/** `accountId` gives `ACCOUNT ID`. Rust never sees it, so it keeps every letter. */
+export function toHead(name: string): string {
+	const text = spaced(name)
+		.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
+		.trim();
+	return (text || name).toUpperCase();
 }
 
 /** `listLabels` gives `List labels`. */

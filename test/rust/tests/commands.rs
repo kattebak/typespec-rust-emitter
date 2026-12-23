@@ -193,7 +193,7 @@ fn an_answer_the_types_refuse_ends_with_1_and_json_still_shows_it() {
     let server = Server::new(&[answer, answer]);
     let outcome = run(REMIT, &server.address, &["labels", "list", ID], "");
     assert_eq!((outcome.code, outcome.stdout.as_str()), (1, ""));
-    let trace = "(operation LabelOperations_listLabels, correlation id c-42)\n";
+    let trace = "(\"labels list\", correlation id c-42)\n";
     assert!(outcome.stderr.ends_with(trace), "{}", outcome.stderr);
     let outcome = run(
         REMIT,
@@ -266,6 +266,45 @@ fn each_kind_of_argument_becomes_its_json() {
         r#"{"password":"hush","imapPort":993,"imapTls":true,"smtpTls":false,"composeLanguages":["nl","en"],"muted":null}"#
     );
     assert_eq!(body(&requests[1]), r#"{"mailboxId":null}"#);
+}
+
+#[test]
+fn an_empty_list_is_sent_and_no_list_is_not() {
+    let done = ("204 No Content", "");
+    for (arguments, input, expected) in [
+        (&[][..], "", "{}"),
+        (&["--empty-pet-ids"], "", r#"{"petIds":[]}"#),
+        (&["--pet-ids", "1", "2"], "", r#"{"petIds":["1","2"]}"#),
+        (
+            &["--empty-pet-ids", "--input", "-"],
+            r#"{"petIds":["1"],"places":["park"]}"#,
+            r#"{"petIds":[],"places":["park"]}"#,
+        ),
+    ] {
+        let server = Server::new(&[done]);
+        let all = [&["pets", "walk", "--yes"], arguments].concat();
+        let outcome = run(EXAMPLE, &server.address, &all, input);
+        assert_eq!(outcome.code, 0, "{all:?}: {}", outcome.stderr);
+        assert_eq!(body(&server.requests()[0]), expected);
+    }
+    for arguments in [&["--pet-ids"][..], &["--pet-ids", "1", "--empty-pet-ids"]] {
+        let all = [&["pets", "walk", "--yes"], arguments].concat();
+        let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, "");
+        assert_eq!(outcome.code, 2, "{all:?}: {}", outcome.stderr);
+    }
+}
+
+#[test]
+fn help_joins_the_lines_of_a_paragraph_and_keeps_a_list() {
+    let help = run(EXAMPLE, "", &["pets", "walk", "--help"], "").stdout;
+    for text in [
+        "Change who walks and where.\n\nNobody walks alone.\n",
+        "Where to go, which can be more than one place:\n",
+        " - the park, or the yard\n",
+        "Without this and --places, the list stays as it is",
+    ] {
+        assert!(help.contains(text), "{help}");
+    }
 }
 
 #[test]
