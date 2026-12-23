@@ -483,7 +483,7 @@ fn a_person_sees_dates_and_a_script_the_numbers() {
         r#"{"items":[{"startsAt":1766484000.5,"paidAt":0,"minutes":30,"outcomes":[{"kind":"seen","at":1766484000999},{"kind":"missed","at":2},{"kind":"new","at":3}],"reminders":{"first":-1},"previous":{"startsAt":null,"paidAt":1,"minutes":0,"outcomes":[],"reminders":{"far":9007199254740991}}}]}"#,
     );
     let server = Server::new(&[answer, answer]);
-    let visits = ["visits", "get", "7"];
+    let visits = ["pets", "visits", "7"];
     let outcome = run(EXAMPLE, &server.address, &visits, "");
     assert_eq!(outcome.stderr, "");
     assert_eq!(
