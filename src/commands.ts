@@ -438,8 +438,8 @@ function isPageToken(field: Field): boolean {
 }
 
 /**
- * The items of an answer that is a list: the array itself, or the only list in it.
- * An object with a list between its other fields isn't one.
+ * The items of an answer that is a list: the array itself, or the only list in it next to
+ * those of failures. An object with a list between its other fields isn't one.
  */
 function findItems(
 	answer: TypeRef | undefined,
@@ -449,8 +449,9 @@ function findItems(
 	const fields = fieldsOf(answer);
 	const lists = fields.filter(({ type }) => type.kind === "list");
 	const marked = lists.find((field) => hasMark(field, "@pageItems"));
-	const isList = lists.length === 1 && (token || fields.length === 1);
-	const found = marked ?? (isList ? lists[0] : undefined);
+	const plain = lists.filter((field) => !hasMark(field, "@failureCount"));
+	const isList = plain.length === 1 && (token || fields.length === 1);
+	const found = marked ?? (isList ? plain[0] : undefined);
 	return found?.type.kind === "list"
 		? { field: found.name, type: found.type.of }
 		: undefined;
