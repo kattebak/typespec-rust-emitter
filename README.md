@@ -1,21 +1,14 @@
 # typespec-rust-emitter
 
-A TypeSpec emitter that writes Rust types for everything an HTTP service sends and receives. The types need no repairs afterwards: what goes in comes out unchanged, and a value that a newer server added stays readable.
+A TypeSpec emitter that writes a Rust client and a command line for an HTTP service. Types, arguments, help, checks, paging and output come from the contract, and nothing needs repairs afterwards. A value that a newer server added stays readable.
 
-A typed client and a command line will come from the same emitter later.
+## Install
 
-## Try it
-
-You need Node, Rust, [just](https://just.systems) and `curl`.
+The package is a file on a [GitHub release](https://github.com/kattebak/typespec-rust-emitter/releases), and npm installs it by its address:
 
 ```sh
-just install
-just check
+npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.1.0/kattebak-typespec-rust-emitter-0.1.0.tgz
 ```
-
-`just check` writes Rust types for a small example and for the whole contract of [remit](https://github.com/remit-mail/reader), and sends samples of every schema through them. The Rust lands in `build/example/rust` and `build/remit/rust`. `just` lists the other recipes.
-
-## Configure
 
 ```yaml
 emit:
@@ -25,24 +18,125 @@ options:
     emitter-output-dir: "{cwd}/src/api"
 ```
 
-The emitter writes three files there: `mod.rs`, `runtime.rs` and `types.rs`. Declare the folder as a module, and give the crate the two libraries the types use:
+The emitter writes these files there. Declare the folder as a module: `mod api;`.
 
-```rust
-mod api;
+| File                                 | Holds                                             |
+| ------------------------------------ | ------------------------------------------------- |
+| `types.rs`                           | Everything the service sends and receives         |
+| `client.rs`                          | A struct for each operation                       |
+| `commands.rs`                        | The table of commands                             |
+| `http.rs`, `cli.rs` and `runtime.rs` | The runtime, which is the same for every contract |
 
-use api::types::{Label, LabelColor};
-```
+The crate needs these libraries, and a TLS feature of `reqwest` if yours has the default ones off:
 
 ```toml
+clap = { version = "4", features = ["wrap_help"] }
+reqwest = "0.13"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
 ```
 
-Without `float_roundtrip`, `serde_json` can change the last digit of a number. `runtime.rs` has a test that fails when the feature is missing, so `cargo test` in your crate tells you.
+Without `float_roundtrip`, `serde_json` can change the last digit of a number. Without `preserve_order`, fields print in the order of the alphabet. `runtime.rs` has a test for each, so `cargo test` in your crate tells you when one is missing.
 
-A number the contract doesn't type, such as in a `Record<unknown>`, is read as a whole number of 64 bits or else as an `f64`. That holds every number a JavaScript server can send.
+## Command line
 
-## What becomes what
+```rust
+use api::{cli, http::Client};
+use std::process::ExitCode;
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let matches = clap::Command::new("pets")
+        .subcommand_required(true)
+        .subcommands(cli::subcommands())
+        .get_matches();
+    let client = Client::new("https://pets.example.com/api", Some("token"));
+    // `find` gives nothing for a command you added yourself.
+    let (command, arguments) = cli::find(&matches).expect("every command is generated");
+    match command.run(&client, arguments).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            error.exit_code()
+        }
+    }
+}
+```
+
+`cli::subcommands()` gives plain `clap` commands, so your own go next to them, and `clap_complete` writes the shell completion for all of them.
+
+**Names.** `listLabels` at `/labels` is `labels list`, and `reportSpam` at `/messages/report-spam` is `messages report-spam`.
+
+**Arguments.** What is in the path comes first, by position. Everything else has a name, also each field of the body.
+
+- A list takes more values: `--ids a b`.
+- A structure takes JSON.
+- A field that can be `null` also has `--no-<name>`.
+- A `@secret` takes a file, `--password-file`, so that it stays out of the list of processes. `-` is standard input.
+- `--input` takes the whole body from a JSON file, and other arguments replace its fields.
+
+**Output.** An answer prints as `name: value` lines, and a list with `@commandColumns` as a table. A list with a `@continuationToken` prints every page, as it comes in. Control characters show as their code, such as `\u{1b}`.
+
+`--json` prints the text the server sent, unchanged and without a look at the types. Each page is an answer of its own.
+
+**Questions.** A command that destroys something asks first. Without a terminal it refuses, unless it gets `--yes`.
+
+**Exit codes.** 1 for a refusal, and 2 for wrong use.
+
+### Marks in the contract
+
+```typespec
+import "@kattebak/typespec-rust-emitter";
+import "@kattebak/typespec-mcp-emitter";
+import "@typespec/openapi";
+
+using Kattebak.Rust;
+using Kattebak.Mcp;
+using TypeSpec.OpenAPI;
+
+@commandName("folders list")
+@commandColumns("fullPath", "unseenCount")
+@extension("x-scope", "mail:read")
+op listMailboxes(): MailboxList;
+```
+
+| Mark                         | Effect                                                                                                               |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `@commandName("a b")`        | Replaces the derived name.                                                                                           |
+| `@commandColumns("a", "b")`  | Prints the items of a list as a table of these fields.                                                               |
+| `@toolEffect(ToolEffect...)` | `Destroy` asks first, and the others don't. Without it, only `DELETE` asks.                                          |
+| `@notTool("reason")`         | Leaves the operation out of the commands. The client keeps it.                                                       |
+| An OpenAPI extension         | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds. |
+
+All of them are optional. `@toolEffect` and `@notTool` are those of [typespec-mcp-emitter](https://github.com/kattebak/typespec-mcp-emitter).
+
+## Client
+
+```rust
+use api::client::{DeleteMessages, DeleteMessagesRefusal, ListLabels};
+use api::http::Error;
+
+let labels = client.send(&ListLabels { account_id, continuation_token: None }).await?;
+
+match client.send(&DeleteMessages { body }).await {
+    Err(Error::Refused { refusal: DeleteMessagesRefusal::Conflict(conflict), .. }) => { /* conflict.code */ }
+    result => { result?; }
+}
+```
+
+| `Error`      | When                                                                                                                                 |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `Invalid`    | The values can't make a request. Nothing was sent.                                                                                   |
+| `Lost`       | The server can't be reached, or its answer never came. The text warns when the server may have made the change.                      |
+| `Refused`    | The server said no. `refusal` has a variant for each status in the contract.                                                         |
+| `Unreadable` | The types refuse the answer. The text names the operation and the `x-correlation-id` of the answer, so that the server can be fixed. |
+
+Nothing is sent twice, with one exception. After a 429 with `Retry-After` in seconds, the server did nothing yet, so the client says so, waits that long and goes on.
+
+A 404 from an operation that has none in the contract means that the server is older than the program, and the text says so. Where the contract does have a 404, the two look the same, and the server's own sentence is shown.
+
+## Types
 
 | TypeSpec                                      | Rust                                                                                                  |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -62,15 +156,20 @@ A number the contract doesn't type, such as in a `Record<unknown>`, is read as a
 
 A type without a name of its own is named after the field or the operation that uses it. If the contract itself has a value called `Unknown`, that variant is called `UnknownValue`.
 
+A number the contract doesn't type, such as in a `Record<unknown>`, is read as a whole number of 64 bits or else as an `f64`. That holds every number a JavaScript server can send.
+
 A field the contract doesn't have is skipped. A known kind with a missing field is an error, as it is for any struct. So is writing a variant whose `kind` belongs to another variant.
 
 ## Diagnostics
 
-| Code                  | Severity | Cause                                                                                          |
-| --------------------- | -------- | ---------------------------------------------------------------------------------------------- |
-| `duplicate-type-name` | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                    |
-| `unsupported-type`    | error    | The emitter can't write a type that is right for every value. See below.                       |
-| `untagged-union`      | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`. |
+| Code                     | Severity | Cause                                                                                          |
+| ------------------------ | -------- | ---------------------------------------------------------------------------------------------- |
+| `duplicate-command-name` | error    | Two operations would be the same command. Give one of them a `@commandName`.                   |
+| `duplicate-type-name`    | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                    |
+| `invalid-command-name`   | error    | A `@commandName` isn't lowercase words with one space between them.                            |
+| `unknown-command-column` | error    | The items of the answer don't have a field from `@commandColumns`, or there is no list.        |
+| `unsupported-type`       | error    | The emitter can't write a type that is right for every value. See below.                       |
+| `untagged-union`         | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`. |
 
 These are `unsupported-type`:
 
@@ -81,3 +180,18 @@ These are `unsupported-type`:
 - A body that is neither JSON nor text, such as an image or a form.
 - A header of an answer that isn't a string.
 - Tuples.
+- A cookie, a parameter that is a structure, and a path parameter that is optional, a list or keeps its slashes.
+- Two answers with one status and different types.
+
+## Work on it
+
+You need Node, Rust, [just](https://just.systems) and `curl`.
+
+```sh
+just install
+just check
+```
+
+`just check` writes the Rust for a small example and for the whole contract of [remit](https://github.com/remit-mail/reader). It sends samples of every schema through the types, compares every command with the OpenAPI document of the same contract, and runs both command lines against a server that gives fixed answers. `test/rust/target/release/remit labels list --help` then shows the help of remit's contract.
+
+**Release.** Change `version` in `package.json` in your pull request. When it is merged and the checks pass on `main`, CI puts the package on a new release and installs it from there. Without a new version there is no release. A change that breaks the crates that use this is a new major version.

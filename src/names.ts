@@ -42,6 +42,17 @@ export function toFieldName(name: string): string {
 	return /^[0-9]/.test(joined) ? `n${joined}` : joined || "value";
 }
 
+/** `accountId` gives `account-id`. */
+export function toKebabCase(name: string): string {
+	return words(name).join("-").toLowerCase();
+}
+
+/** `listLabels` gives `List labels`. */
+export function toSentence(name: string): string {
+	const text = words(name).join(" ").toLowerCase();
+	return text.slice(0, 1).toUpperCase() + text.slice(1);
+}
+
 /** Adds the suffix until no other name in `taken` is the same, then takes it. */
 export function claimName(
 	name: string,

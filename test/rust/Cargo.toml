@@ -1,15 +1,25 @@
 [package]
 name = "samples"
 version = "0.0.0"
-edition = "2021"
+edition = "2024"
 publish = false
 
 [dependencies]
+clap = { version = "4", features = ["wrap_help"] }
+reqwest = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }
 
 [profile.dev]
 debug = false
+
+# This crate only runs tests, so it has to compile fast. clap checks the commands it
+# gets only with debug assertions.
+[profile.release]
+debug-assertions = true
+incremental = true
+opt-level = 1
