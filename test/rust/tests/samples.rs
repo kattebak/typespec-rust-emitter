@@ -1,4 +1,4 @@
-use samples::{example_samples, remit_samples, Outcome};
+use samples::{Outcome, example_samples, remit_samples};
 use serde_json::Value;
 
 type Send = fn(&str, &str) -> serde_json::Result<Outcome>;

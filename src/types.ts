@@ -22,13 +22,11 @@ import {
 } from "@typespec/compiler";
 import {
 	createMetadataInfo,
-	getAllHttpServices,
 	getVisibilitySuffix,
 	type HttpOperationResponse,
 	type HttpOperationResponseContent,
 	type HttpPayloadBody,
 	type MetadataInfo,
-	resolveRequestVisibility,
 	Visibility,
 } from "@typespec/http";
 import { reportDiagnostic } from "./lib.js";
@@ -46,6 +44,8 @@ export interface Field {
 	doc?: string;
 	type: TypeRef;
 	optional: boolean;
+	/** The property of the contract, which also holds the limits of its value. */
+	source?: ModelProperty;
 }
 
 export type Literal = string | number;
@@ -65,7 +65,13 @@ export interface Variant {
 
 export type Shape =
 	| { kind: "newtype"; of: string }
-	| { kind: "enum"; of: "string" | "integer"; members: Member[] }
+	| {
+			kind: "enum";
+			of: "string" | "integer";
+			members: Member[];
+			/** Whether the contract itself allows any other value. */
+			isOpen: boolean;
+	  }
 	| { kind: "union"; tag: string; variants: Variant[] }
 	| { kind: "struct"; fields: Field[] };
 
@@ -129,26 +135,16 @@ function exactNumber(number: Numeric): number {
 	return number.asNumber() ?? Number.NaN;
 }
 
-/** Every type the HTTP operations of the program send or answer, by Rust name. */
-export function resolveTypes(program: Program): Declaration[] {
-	const resolver = new TypeResolver(program);
-	const [services] = getAllHttpServices(program);
-	for (const { operations } of services) {
-		for (const { operation, verb, parameters, responses } of operations) {
-			const visibility = resolveRequestVisibility(program, operation, verb);
-			const owner = operation.name;
-			for (const { param } of parameters.parameters) {
-				resolver.property(param, visibility, { owner, member: param.name });
-			}
-			resolver.body(parameters.body, visibility, { owner, member: "Body" });
-			for (const response of responses) {
-				for (const content of response.responses) {
-					resolver.answer(response, content, owner);
-				}
-			}
-		}
-	}
-	return resolver.declarations();
+/** What an answer holds. */
+export interface Payload {
+	/** Absent when the answer is only a status. */
+	type?: TypeRef;
+	/** Set when the type is a struct of these headers and the body. */
+	parts?: { headers: string[]; isText: boolean };
+	/** The type of the body alone. */
+	body?: TypeRef;
+	/** What the body can be. Without any, the answer has no body. */
+	contentTypes: string[];
 }
 
 /**
@@ -173,25 +169,46 @@ export class TypeResolver {
 		{ type, statusCodes }: HttpOperationResponse,
 		{ body, headers = {} }: HttpOperationResponseContent,
 		owner: string,
-	): void {
+	): Payload {
 		const place = { owner, member: "Response" };
 		const payload = body && this.body(body, Visibility.Read, place);
 		const isText = body !== undefined && !isJson(body);
-		if (!isText && Object.keys(headers).length === 0) return;
+		if (body?.property?.optional) {
+			this.#unsupported(body.property, "An answer that can lack its body");
+		}
+		const contentTypes = (body?.contentTypes ?? []).map((type) =>
+			type.split(";")[0].trim(),
+		);
+		if (!isText && Object.keys(headers).length === 0) {
+			return { type: payload, body: payload, contentTypes };
+		}
 
 		const status = typeof statusCodes === "object" ? "Range" : statusCodes;
 		const member = `Response${status === "*" ? "Default" : status}`;
 		// The answer isn't the payload, which can have the same TypeSpec type.
 		const answer = { ...type, name: "" } as Type;
-		this.#declare(answer, Visibility.Read, { owner, member }, (declared) => ({
-			kind: "struct",
-			fields: [
-				...Object.entries(headers).map(([name, header]) =>
-					this.#header(name, header, declared),
-				),
-				...(payload ? [{ name: "body", type: payload, optional: false }] : []),
-			],
-		}));
+		const parts = this.#declare(
+			answer,
+			Visibility.Read,
+			{ owner, member },
+			(declared) => ({
+				kind: "struct",
+				fields: [
+					...Object.entries(headers).map(([name, header]) =>
+						this.#header(name, header, declared),
+					),
+					...(payload
+						? [{ name: "body", type: payload, optional: false }]
+						: []),
+				],
+			}),
+		);
+		return {
+			type: parts,
+			parts: { headers: Object.keys(headers), isText },
+			body: payload,
+			contentTypes,
+		};
 	}
 
 	#header(name: string, header: ModelProperty, owner: Declared): Field {
@@ -324,6 +341,7 @@ export class TypeResolver {
 			kind: "enum",
 			of: isText ? "string" : "integer",
 			members: [...values.values()],
+			isOpen: variants.some(({ type }) => type.kind === "Scalar"),
 		}));
 	}
 
@@ -519,6 +537,7 @@ export class TypeResolver {
 					member: property.name,
 				}),
 				optional: this.#metadata.isOptional(property, visibility),
+				source: property,
 			})),
 		};
 	}

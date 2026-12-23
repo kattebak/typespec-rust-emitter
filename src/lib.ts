@@ -1,8 +1,36 @@
 import { createTypeSpecLibrary, paramMessage } from "@typespec/compiler";
 
+export interface EmitterOptions {
+	"permission-extension"?: string;
+}
+
 export const $lib = createTypeSpecLibrary({
 	name: "@kattebak/typespec-rust-emitter",
 	diagnostics: {
+		"duplicate-command-name": {
+			severity: "error",
+			messages: {
+				default: paramMessage`Two operations are both the command "${"name"}". Give one of them a @commandName.`,
+			},
+		},
+		"invalid-command-name": {
+			severity: "error",
+			messages: {
+				default: paramMessage`The command name "${"name"}" has to be lowercase words with one space between them, such as "labels list".`,
+			},
+		},
+		"unknown-command-column": {
+			severity: "error",
+			messages: {
+				default: paramMessage`${"operation"} doesn't answer a list of items with the field "${"column"}".`,
+			},
+		},
+		"invalid-failure-count": {
+			severity: "error",
+			messages: {
+				default: paramMessage`"${"name"}" has a @failureCount, so it has to be a whole number that every answer has.`,
+			},
+		},
 		"duplicate-type-name": {
 			severity: "error",
 			messages: {
@@ -22,14 +50,20 @@ export const $lib = createTypeSpecLibrary({
 			},
 		},
 	},
+	state: {
+		commandName: { description: "The command an operation is" },
+		commandColumns: { description: "The columns a command prints" },
+	},
 	emitter: {
 		options: {
 			type: "object",
 			additionalProperties: false,
-			properties: {},
+			properties: {
+				"permission-extension": { type: "string", nullable: true },
+			},
 			required: [],
 		},
 	},
 });
 
-export const { reportDiagnostic } = $lib;
+export const { reportDiagnostic, stateKeys } = $lib;
