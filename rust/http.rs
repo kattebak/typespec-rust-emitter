@@ -99,7 +99,8 @@ impl Reply {
         self.status >= 400 || self.form().is_none()
     }
 
-    fn form(&self) -> Option<&'static Form> {
+    /// What the contract has for this status.
+    pub fn form(&self) -> Option<&'static Form> {
         let fits = |form: &&Form| (form.statuses.0..=form.statuses.1).contains(&self.status);
         self.call.answers.iter().find(fits)
     }
@@ -112,13 +113,11 @@ impl Reply {
             return Ok(());
         };
         let found = self.header("content-type").unwrap_or("none");
-        let essence = found.split(';').next().unwrap_or_default().trim();
-        let is_declared = |own: &&str| own.eq_ignore_ascii_case(essence);
         let reason = match (content_types.is_empty(), self.text.is_empty()) {
             (true, true) => return Ok(()),
             (true, false) => "the contract has no body for it".to_owned(),
             (false, true) => "it has no body".to_owned(),
-            _ if content_types.iter().any(is_declared) => return Ok(()),
+            _ if content_types.iter().any(|own| fits(own, found)) => return Ok(()),
             _ => format!("its content type is {found}"),
         };
         Err(serde_json::Error::custom(reason))
@@ -407,6 +406,17 @@ pub fn read_any<O: Operation>(reply: Reply) -> Result<(), Error<()>> {
 /// Whether the types of the contract accept these fields.
 pub fn check<O: Operation>(fields: &Value) -> serde_json::Result<()> {
     O::deserialize(fields).map(drop)
+}
+
+/// Whether a content type is the one of the contract, with every parameter it has there. The
+/// server can add others, such as a charset.
+fn fits(declared: &str, found: &str) -> bool {
+    let parts = |text: &str| -> Vec<String> {
+        let parts = text.split(';').map(|part| part.trim().replace('"', ""));
+        parts.map(|part| part.to_ascii_lowercase()).collect()
+    };
+    let (declared, found) = (parts(declared), parts(found));
+    declared[0] == found[0] && declared[1..].iter().all(|part| found[1..].contains(part))
 }
 
 /// The texts of one value or a list of them, as they go in an address or a header.

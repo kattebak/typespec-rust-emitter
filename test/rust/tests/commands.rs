@@ -355,68 +355,119 @@ fn only_an_answer_of_the_contract_ends_with_0() {
     let headers: &[&str] = &["name", "rename", "7", "--name", "Al", "--yes"];
     let text: &[&str] = &["pets", "story", "7"];
     let nothing: &[&str] = &["pets", "wake", "--yes"];
+    let feed: &[&str] = &["calendar", "get", "t"];
+    let calendar =
+        "200 OK\r\netag: e\r\nlast-modified: l\r\ncontent-type: Text/Calendar; charset=\"UTF-8\"";
+    let unknown = "which the contract doesn't have";
+    let no_body = "can't be read: it has no body";
+    let extra_body = "can't be read: the contract has no body for it";
+    let is_html = "can't be read: its content type is text/html";
     for (program, arguments, right, wrong) in [
         (
             EXAMPLE,
             json,
             ("200 OK", fed),
             &[
-                ("200 OK", ""),
-                ("200 OK", r#"{"fed":0,"missed":2}"#),
-                ("201 Created", fed),
-                (html, fed),
-                (html, page),
-                (plain, fed),
-                ("200 OK\r\ncontent-type:", fed),
+                ("200 OK", "", no_body),
+                ("200 OK", r#"{"fed":0,"missed":2}"#, "missed is 2"),
+                // Only the other answer has a mark on this field.
+                ("202 Accepted", r#"{"late":2,"missed":0}"#, "late is 2"),
+                ("201 Created", fed, unknown),
+                (html, fed, is_html),
+                (html, page, is_html),
+                (plain, fed, "its content type is text/plain"),
+                ("200 OK\r\ncontent-type:", fed, "its content type is"),
             ][..],
+        ),
+        (
+            EXAMPLE,
+            json,
+            ("202 Accepted", r#"{"late":0,"missed":2}"#),
+            &[],
         ),
         (
             EXAMPLE,
             headers,
             ("200 OK\r\nx-request-id: r", pet),
-            &[("200 OK", ""), (html, pet), ("202 Accepted", pet)],
+            &[
+                ("200 OK", "", no_body),
+                (html, pet, is_html),
+                ("202 Accepted", pet, unknown),
+            ],
         ),
         (
             EXAMPLE,
             text,
             (plain, "Once"),
-            &[(plain, ""), (html, page), ("200 OK", "\"Once\"")],
+            &[
+                (plain, "", no_body),
+                (html, page, is_html),
+                ("200 OK", "\"Once\"", "its content type is application/json"),
+            ],
+        ),
+        (
+            REMIT,
+            feed,
+            (calendar, "BEGIN:VCALENDAR"),
+            &[
+                (
+                    "200 OK\r\ncontent-type: text/calendar; charset=latin1",
+                    "BEGIN:VCALENDAR",
+                    "its content type is text/calendar; charset=latin1",
+                ),
+                (
+                    "200 OK\r\ncontent-type: text/calendar",
+                    "BEGIN:VCALENDAR",
+                    "its content type is text/calendar",
+                ),
+            ],
         ),
         (
             EXAMPLE,
             nothing,
             ("200 OK", ""),
-            &[("200 OK", "{}"), (html, page), ("204 No Content", "")],
+            &[
+                ("200 OK", "{}", extra_body),
+                (html, page, extra_body),
+                ("204 No Content", "", unknown),
+            ],
         ),
         (
             REMIT,
             callback,
             (moved, ""),
-            &[(moved, "{}"), (moved, page), ("302 Found", "")],
+            &[
+                (moved, "{}", extra_body),
+                (moved, page, extra_body),
+                ("302 Found", "", "missing field `location`"),
+            ],
         ),
         (
             REMIT,
             delete,
             ("204 No Content", ""),
             &[
-                ("202 Accepted", ""),
-                (html, page),
-                (moved, ""),
-                ("403 Forbidden", refused),
-                ("403 Forbidden", ""),
-                ("403 Forbidden\r\ncontent-type: text/html", refused),
+                ("202 Accepted", "", unknown),
+                (html, page, unknown),
+                (moved, "", unknown),
+                ("403 Forbidden", refused, "No (no)\n"),
+                ("403 Forbidden", "", no_body),
+                ("403 Forbidden\r\ncontent-type: text/html", refused, is_html),
             ],
         ),
     ] {
-        let cases = wrong.iter().map(|answer| (answer, 1));
-        for (answer, code) in std::iter::once((&right, 0)).chain(cases) {
+        let wrong = wrong
+            .iter()
+            .map(|(head, body, reason)| ((*head, *body), 1, *reason));
+        for (answer, code, reason) in std::iter::once((right, 0, "")).chain(wrong) {
             for mode in [&[][..], &["--json"]] {
-                let server = Server::new(&[*answer]);
+                let server = Server::new(&[answer]);
                 let arguments = [arguments, mode].concat();
                 let outcome = run(program, &server.address, &arguments, "");
                 let about = format!("{arguments:?} {answer:?}: {}", outcome.stderr);
                 assert_eq!(outcome.code, code, "{about}");
                 assert_eq!(outcome.stderr.is_empty(), code == 0, "{about}");
+                assert!(outcome.stderr.contains(reason), "{about}");
                 server.requests();
             }
         }

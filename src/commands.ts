@@ -70,8 +70,8 @@ export interface Command {
 	/** The type of the items, when the answer is a list, and the field that holds them. */
 	items?: { field?: string; type: TypeRef };
 	columns: string[];
-	/** The fields of its answers that count what the server didn't do. */
-	failures: string[];
+	/** The fields that count what the server didn't do, each with the statuses of its answer. */
+	failures: { range: Answer["range"]; field: string }[];
 }
 
 /** Arguments the runtime adds to commands itself. */
@@ -161,21 +161,26 @@ function resolveCommand(
 }
 
 /** A count that can be absent or isn't a number would hide a failure. */
-function resolveFailures(program: Program, answers: Answer[]): string[] {
-	const counts = answers
-		.flatMap(({ body }) => fieldsOf(body))
-		.filter((field) => hasMark(field, "@failureCount"));
-	for (const { name, type, optional, source } of counts) {
-		const { kind } = resolveKind(program, type, source);
-		if (source && (optional || kind !== "Integer")) {
-			reportDiagnostic(program, {
-				code: "invalid-failure-count",
-				format: { name },
-				target: source,
-			});
+function resolveFailures(
+	program: Program,
+	answers: Answer[],
+): Command["failures"] {
+	return answers.flatMap(({ body, range }) => {
+		const counts = fieldsOf(body).filter((field) =>
+			hasMark(field, "@failureCount"),
+		);
+		for (const { name, type, optional, source } of counts) {
+			const { kind } = resolveKind(program, type, source);
+			if (source && (optional || kind !== "Integer")) {
+				reportDiagnostic(program, {
+					code: "invalid-failure-count",
+					format: { name },
+					target: source,
+				});
+			}
 		}
-	}
-	return [...new Set(counts.map(({ name }) => name))];
+		return counts.map(({ name }) => ({ range, field: name }));
+	});
 }
 
 /** The fields of a struct are arguments of their own. Any other body is one. */

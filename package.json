@@ -1,6 +1,6 @@
 {
 	"name": "@kattebak/typespec-rust-emitter",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"private": true,
 	"description": "TypeSpec emitter that writes a Rust client and command line from HTTP operations",
 	"type": "module",

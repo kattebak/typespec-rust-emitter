@@ -7,7 +7,7 @@ A TypeSpec emitter that writes a Rust client and a command line for an HTTP serv
 The package is a file on a [GitHub release](https://github.com/kattebak/typespec-rust-emitter/releases), and npm installs it by its address:
 
 ```sh
-npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.1.0/kattebak-typespec-rust-emitter-0.1.0.tgz
+npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.1.1/kattebak-typespec-rust-emitter-0.1.1.tgz
 ```
 
 ```yaml
@@ -133,7 +133,7 @@ match client.send(&DeleteMessages { body }).await {
 | `Refused`    | The server said no, or gave a status the contract doesn't have. `refusal` has a variant for each status in the contract.                             |
 | `Unreadable` | The answer isn't what the contract declares. The text names the operation and the `x-correlation-id` of the answer, so that the server can be fixed. |
 
-An answer counts only when its status, its content type and whether it has a body are what the contract declares, and its type can read it. An empty text is no body. `http::read` holds every answer to this, for the client and for the commands, with and without `--json`.
+An answer counts only when its status, its content type and whether it has a body are what the contract declares, and its type can read it. A charset counts when the contract declares one. An empty text is no body. `http::read` holds every answer to this, for the client and for the commands, with and without `--json`.
 
 Nothing is sent twice, with one exception. After a 429 with `Retry-After` in seconds, the server did nothing yet, so the client says so, waits that long and goes on.
 
@@ -198,4 +198,4 @@ just check
 
 `just check` writes the Rust for a small example and for the whole contract of [remit](https://github.com/remit-mail/reader). It sends samples of every schema through the types, compares every command with the OpenAPI document of the same contract, and runs both command lines against a server that gives fixed answers. `test/rust/target/release/remit labels list --help` then shows the help of remit's contract.
 
-**Release.** Change `version` in `package.json` in your pull request. When it is merged and the checks pass on `main`, CI puts the package on a new release and installs it from there. Without a new version there is no release. A change that breaks the crates that use this is a new major version.
+**Release.** Change `version` in `package.json` in your pull request. When it is merged and the checks pass on `main`, CI puts the package on a new release. A job without a token then installs it from there, and fails unless it is the file that CI built and everything else is in the lockfile. Without a new version there is no release. A change that breaks the crates that use this is a new major version.

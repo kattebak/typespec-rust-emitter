@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: extractions/setup-just@v4
         with:
@@ -46,7 +48,15 @@ jobs:
       - run: just rust
       - run: just pack
       - run: just installs build/package/*.tgz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: build/package/*.tgz
+          if-no-files-found: error
+          overwrite: true
 
+  # The only job with a token that can write, so it runs `gh` and no code of this repository
+  # or of a package.
   release:
     if: github.event_name == 'push'
     needs: check
@@ -54,8 +64,43 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      address: ${{ steps.release.outputs.address }}
+      is-older: ${{ steps.release.outputs.is-older }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: package
+
+      - name: Put the version on a release, unless it has one
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          file=$(basename package/*.tgz)
+          version=${file#kattebak-typespec-rust-emitter-}
+          version=v${version%.tgz}
+          if ! gh release view "$version"; then
+            gh release create "$version" "package/$file" --target "$GITHUB_SHA" --generate-notes
+          elif [ "$(gh release view "$version" --json targetCommitish --jq .targetCommitish)" != "$GITHUB_SHA" ]; then
+            echo "An older commit released $version."
+            echo "is-older=true" >> "$GITHUB_OUTPUT"
+            exit
+          fi
+          echo "address=$GITHUB_SERVER_URL/$GH_REPO/releases/download/$version/$file" >> "$GITHUB_OUTPUT"
+
+  # Installs what users download, without a token.
+  installs:
+    if: needs.release.outputs.is-older != 'true'
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: extractions/setup-just@v4
         with:
@@ -66,7 +111,11 @@ jobs:
           node-version: 24
           cache: npm
 
-      - run: just install
-      - run: just release
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: build/package
+
+      - run: just installs "$ADDRESS"
         env:
-          GH_TOKEN: ${{ github.token }}
+          ADDRESS: ${{ needs.release.outputs.address }}

@@ -1,5 +1,5 @@
 use super::commands::COMMANDS;
-use super::http::{Call, Client, Error, Reply};
+use super::http::{Call, Client, Error, Form, Reply};
 use super::runtime::{is_control, visible};
 use clap::builder::{BoolValueParser, PossibleValue, PossibleValuesParser};
 use clap::builder::{TypedValueParser, ValueParser};
@@ -28,8 +28,8 @@ pub struct Command {
     /// The field that holds the items. Without one the list is the whole answer.
     pub items: Option<&'static str>,
     pub columns: &'static [&'static str],
-    /// The fields of its answers that count what the server didn't do.
-    pub failures: &'static [&'static str],
+    /// The fields that count what the server didn't do, each with the statuses of its answer.
+    pub failures: &'static [((u16, u16), &'static str)],
 }
 
 /// What an operation does on the server.
@@ -187,7 +187,7 @@ impl Command {
                 let token = answer.as_ref()?.get(field)?.as_str()?;
                 (!token.is_empty()).then(|| (parameter, token.to_owned()))
             });
-            let failures = self.failures(answer.as_ref());
+            let failures = self.failures(reply.form(), answer.as_ref());
             let text = reply.text.clone();
             let read = (self.read)(reply);
             let printed = match answer {
@@ -204,9 +204,12 @@ impl Command {
         }
     }
 
-    fn failures(&self, answer: Option<&Value>) -> Result<(), Error<()>> {
+    fn failures(&self, form: Option<&Form>, answer: Option<&Value>) -> Result<(), Error<()>> {
         let is_failure = |count: &&Value| **count != 0;
-        let count = |name| Some((name, answer?.get(name).filter(is_failure)?));
+        let count = |(statuses, name): &(_, &'static str)| {
+            form.filter(|form| form.statuses == *statuses)?;
+            Some((*name, answer?.get(name).filter(is_failure)?))
+        };
         match self.failures.iter().find_map(count) {
             Some((name, count)) => Err(Error::Incomplete(format!("{name} is {}", shown(count)))),
             None => Ok(()),
