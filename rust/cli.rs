@@ -1,5 +1,5 @@
 use super::commands::COMMANDS;
-use super::http::{Call, Client, Error, Reply};
+use super::http::{Call, Client, Error, Form, Reply};
 use super::runtime::{date, is_control, visible};
 use clap::builder::{BoolValueParser, PossibleValue, PossibleValuesParser};
 use clap::builder::{TypedValueParser, ValueParser};
@@ -28,8 +28,9 @@ pub struct Command {
     /// The field that holds the items. Without one the list is the whole answer.
     pub items: Option<&'static str>,
     pub columns: &'static [&'static str],
-    /// The fields of its answers that count or list what the server didn't do.
-    pub failures: &'static [&'static str],
+    /// The fields that count or list what the server didn't do, each with the statuses of
+    /// its answer.
+    pub failures: &'static [((u16, u16), &'static str)],
     /// Where its answers have times, each with the statuses of its answer.
     pub times: &'static [((u16, u16), &'static Times)],
 }
@@ -261,8 +262,9 @@ impl Command {
                 let token = answer.as_ref()?.get(field)?.as_str()?;
                 (!token.is_empty()).then(|| (parameter, token.to_owned()))
             });
-            let failures = self.failures(answer.as_ref());
-            let times = self.times(&reply);
+            let form = reply.form();
+            let failures = self.failures(form, answer.as_ref());
+            let times = self.times(form);
             let text = reply.text.clone();
             let read = (self.read)(reply);
             let printed = match answer {
@@ -284,12 +286,15 @@ impl Command {
         }
     }
 
-    fn failures(&self, answer: Option<&Value>) -> Result<(), Error<()>> {
-        let failure = |name: &&str| match answer?.get(*name)? {
-            Value::Array(items) if items.is_empty() => None,
-            Value::Array(items) => Some(format!("{name} has {}", items.len())),
-            count if *count == 0 => None,
-            count => Some(format!("{name} is {}", shown(count))),
+    fn failures(&self, form: Option<&Form>, answer: Option<&Value>) -> Result<(), Error<()>> {
+        let failure = |(statuses, name): &(_, &'static str)| {
+            form.filter(|form| form.statuses == *statuses)?;
+            match answer?.get(name)? {
+                Value::Array(items) if items.is_empty() => None,
+                Value::Array(items) => Some(format!("{name} has {}", items.len())),
+                count if *count == 0 => None,
+                count => Some(format!("{name} is {}", shown(count))),
+            }
         };
         match self.failures.iter().find_map(failure) {
             Some(reason) => Err(Error::Incomplete(reason)),
@@ -297,8 +302,8 @@ impl Command {
         }
     }
 
-    fn times(&self, reply: &Reply) -> Option<&'static Times> {
-        let statuses = reply.form()?.statuses;
+    fn times(&self, form: Option<&Form>) -> Option<&'static Times> {
+        let statuses = form?.statuses;
         let found = self.times.iter().find(|(own, _)| *own == statuses);
         found.map(|(_, times)| *times)
     }

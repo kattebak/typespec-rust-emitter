@@ -46,7 +46,12 @@ function renderCommand(command: Command): string {
 			is_list: String(command.items !== undefined),
 			items: renderOption(command.items?.field),
 			columns: renderList(command.columns),
-			failures: renderList(command.failures),
+			failures: `&[${command.failures
+				.map(
+					({ range, field }) =>
+						`((${range.start}, ${range.end}), ${renderLiteral(field)})`,
+				)
+				.join(", ")}]`,
 			times: renderTimes(command.operation),
 		},
 		1,

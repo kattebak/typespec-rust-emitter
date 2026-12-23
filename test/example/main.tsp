@@ -149,6 +149,12 @@ model Fed {
   @failureCount missed: int32;
 }
 
+model Queued {
+  @statusCode status: 202;
+  @failureCount late: int32;
+  missed: int32;
+}
+
 @unixTime("milliseconds")
 scalar Moment extends int64;
 
@@ -188,6 +194,12 @@ model Travelled {
   @failureCount left: string[];
 }
 
+model Delayed {
+  @statusCode status: 202;
+  left: string[];
+  @failureCount lost: string[];
+}
+
 @error
 model Refused {
   @statusCode status: 409;
@@ -219,14 +231,14 @@ interface Pets {
   @extension("x-scope", "pets:read pets:write pets:move")
   @post
   @route("/travel")
-  travel(@body trip: Trip): Travelled;
+  travel(@body trip: Trip): Travelled | Delayed;
   @notCommand("Only the door itself calls it.")
   @post
   @route("/door")
   door(): OkResponse;
   @post
   @route("/feed")
-  feed(): Fed;
+  feed(): Fed | Queued;
   @post
   @route("/wake")
   wake(): OkResponse;

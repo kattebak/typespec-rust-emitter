@@ -121,13 +121,11 @@ impl Reply {
             return Ok(());
         };
         let found = self.header("content-type").unwrap_or("none");
-        let essence = found.split(';').next().unwrap_or_default().trim();
-        let is_declared = |own: &&str| own.eq_ignore_ascii_case(essence);
         let reason = match (content_types.is_empty(), self.text.is_empty()) {
             (true, true) => return Ok(()),
             (true, false) => "the contract has no body for it".to_owned(),
             (false, true) => "it has no body".to_owned(),
-            _ if content_types.iter().any(is_declared) => return Ok(()),
+            _ if content_types.iter().any(|own| fits(own, found)) => return Ok(()),
             _ => format!("its content type is {found}"),
         };
         Err(serde_json::Error::custom(reason))
@@ -430,6 +428,32 @@ pub fn read_any<O: Operation>(reply: Reply) -> Result<(), Error<()>> {
 /// Whether the types of the contract accept these fields.
 pub fn check<O: Operation>(fields: &Value) -> serde_json::Result<()> {
     O::deserialize(fields).map(drop)
+}
+
+/// Whether a content type is the one of the contract, with every parameter it has there. The
+/// server can add others, such as a charset.
+fn fits(declared: &str, found: &str) -> bool {
+    let (declared, found) = (media_type(declared), media_type(found));
+    declared[0] == found[0] && declared[1..].iter().all(|part| found[1..].contains(part))
+}
+
+/// The type and each parameter of a content type, in lower case and without quotes.
+fn media_type(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut part = String::new();
+    let mut is_quoted = false;
+    let mut characters = text.chars().map(|character| character.to_ascii_lowercase());
+    while let Some(character) = characters.next() {
+        match character {
+            '"' => is_quoted = !is_quoted,
+            '\\' if is_quoted => part.extend(characters.next()),
+            ';' if !is_quoted => parts.push(std::mem::take(&mut part)),
+            ' ' | '\t' if !is_quoted => {}
+            _ => part.push(character),
+        }
+    }
+    parts.push(part);
+    parts
 }
 
 /// The texts of one value or a list of them, as they go in an address or a header.

@@ -57,7 +57,7 @@ fn describe_openapi(path: &str, method: &str, operation: &Value) -> String {
         .iter()
         .map(|(status, answer)| {
             let content = answer["content"].as_object().into_iter().flatten();
-            let types = content.map(|(name, _)| name.split(';').next().unwrap());
+            let types = content.map(|(name, _)| name.as_str());
             (status.parse().unwrap(), types.collect())
         })
         .collect();

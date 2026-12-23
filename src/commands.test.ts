@@ -112,7 +112,13 @@ test("a count of failures is found in every answer that has one", async () => {
 		/** x */ @post op move(): { @header etag: string; @body moved: Moved; } | Queued;
 	`);
 	assert.deepEqual(codes, []);
-	assert.deepEqual(commands[0].failures, ["failed", "late"]);
+	assert.deepEqual(
+		commands[0].failures.map(({ range, field }) => [range.start, field]),
+		[
+			[200, "failed"],
+			[202, "late"],
+		],
+	);
 });
 
 test("a mark that can't be right stops the build", async () => {

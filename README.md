@@ -149,7 +149,7 @@ match client.send(&DeleteMessages { body }).await {
 | `Refused`    | The server said no, or gave a status the contract doesn't have. `refusal` has a variant for each status in the contract.                             |
 | `Unreadable` | The answer isn't what the contract declares. The text names the operation and the `x-correlation-id` of the answer, so that the server can be fixed. |
 
-An answer counts only when its status, its content type and whether it has a body are what the contract declares, and its type can read it. An empty text is no body. `http::read` holds every answer to this, for the client and for the commands, with and without `--json`.
+An answer counts only when its status, its content type and whether it has a body are what the contract declares, and its type can read it. A charset counts when the contract declares one. An empty text is no body. `http::read` holds every answer to this, for the client and for the commands, with and without `--json`.
 
 Only an operation that reads is ever sent again: a `GET` or a `HEAD`, or one with `@toolEffect(ToolEffect.Read)`. After a 429 with `Retry-After` in seconds the client says that the server is busy, waits and tries again, ten times in all. It waits as long as the server asks, and at least 1, 2, 4 and so on up to 60 seconds. After the last try you get the refusal.
 
@@ -219,4 +219,4 @@ just check
 
 `just check` writes the Rust for a small example and for the whole contract of [remit](https://github.com/remit-mail/reader). It sends samples of every schema through the types, compares every command with the OpenAPI document of the same contract, and runs both command lines against a server that gives fixed answers. `test/rust/target/release/remit labels list --help` then shows the help of remit's contract.
 
-**Release.** Change `version` in `package.json` in your pull request. When it is merged and the checks pass on `main`, CI puts the package on a new release and installs it from there. Without a new version there is no release. A change that breaks the crates that use this is a new major version.
+**Release.** Change `version` in `package.json` in your pull request. When it is merged and the checks pass on `main`, CI puts the package on a new release. It is the file that the checks installed and used. When the release job breaks off, rerun it, and delete the draft that the first run left. Without a new version there is no release. A change that breaks the crates that use this is a new major version.
