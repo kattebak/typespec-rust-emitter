@@ -215,7 +215,7 @@ interface Pets {
   };
   #suppress "@typespec/http/metadata-ignored" "Covers a body that keeps its @path property"
   @put @route("/tag") tag(@body tag: Tag): void;
-  @get @route("/{id}/visits") visits(@path id: PetId): Visit[];
+  @get @route("/{id}/visits") visits(@path id: PetId): Page<Visit>;
   @extension("x-scope", "pets:read pets:write pets:move")
   @post
   @route("/travel")

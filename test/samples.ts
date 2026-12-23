@@ -28,6 +28,7 @@ const INLINE: Record<string, string> = {
 	"searchAddresses 200": "ResultListAddressResponse",
 	"story 200": "StoryResponse200",
 	"updateMessageFlags 200": "UpdateMessageFlagsResponse",
+	"visits 200": "PageVisit",
 };
 
 interface Schema {
