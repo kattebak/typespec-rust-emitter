@@ -17,7 +17,9 @@ import { reportDiagnostic } from "./lib.js";
 import type { Contract, Operation } from "./operations.js";
 import { type Field, fieldsOf, placeOf, type TypeRef } from "./types.js";
 
-const MARKS = ["@failureCount", "@harmlessWhen", "@unixTime"] as const;
+/** The marks that decide what a command asks. */
+const ASKING = ["@harmlessWhen", "@needsPerson"] as const;
+const MARKS = ["@failureCount", ...ASKING, "@unixTime"] as const;
 
 interface Marked {
 	mark: (typeof MARKS)[number];
@@ -51,17 +53,25 @@ export function checkMarks(
 	}));
 	// A model can be in a request and in an answer, and a mark is about only one of them.
 	const isAbout = [
-		...all.flatMap(({ sent }) => only(sent, "@harmlessWhen")),
+		...all.flatMap(({ sent }) => ASKING.flatMap((mark) => only(sent, mark))),
 		...all.flatMap(({ answered }) => only(answered, "@failureCount")),
 	];
 	const elsewhere = new Set(isAbout.map(({ place }) => place));
 	for (const command of commands) {
 		const { operation } = command;
 		const { sent, answered } = all[contract.operations.indexOf(operation)];
-		const harmless = placesOf(
-			"@harmlessWhen",
-			command.arguments.map(({ source }) => source),
-		);
+		const asking = new Set([
+			...placesOf(
+				"@harmlessWhen",
+				command.arguments.map(({ source }) => source),
+			),
+			...placesOf(
+				"@needsPerson",
+				command.arguments.map((own) =>
+					own.needsPerson ? own.source : undefined,
+				),
+			),
+		]);
 		const failures = placesOf(
 			"@failureCount",
 			command.failures.map(({ source }) => source),
@@ -82,11 +92,11 @@ export function checkMarks(
 		);
 		for (const { place } of only(refused, "@failureCount")) failures.add(place);
 		const lost = [
-			...only(sent, "@harmlessWhen", harmless),
+			...ASKING.flatMap((mark) => only(sent, mark, asking)),
 			...only(sent, "@failureCount", elsewhere),
 			...uncounted,
 			...only(answered, "@failureCount", failures),
-			...only(answered, "@harmlessWhen", elsewhere),
+			...ASKING.flatMap((mark) => only(answered, mark, elsewhere)),
 			...only(answered, "@unixTime", contract.times),
 			...insideRequest(program, operation),
 			...insideAnswers(program, contract, operation),
@@ -115,9 +125,10 @@ function insideRequest(program: Program, operation: Operation): Marked[] {
 	];
 	const inside = insideOf(fields, http.parameters.body, body?.type);
 	const visibility = sentIn(program, operation);
-	return inside.flatMap((type) =>
-		only(marksIn(program, type, visibility), "@harmlessWhen"),
-	);
+	return inside.flatMap((type) => {
+		const marks = marksIn(program, type, visibility);
+		return ASKING.flatMap((mark) => only(marks, mark));
+	});
 }
 
 function insideAnswers(

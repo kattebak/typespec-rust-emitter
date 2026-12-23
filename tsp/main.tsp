@@ -31,6 +31,12 @@ extern dec harmlessWhen(
 );
 
 /**
+ * Next to a @harmlessWhen: only a person can confirm any other value of this field. The
+ * command then asks in a terminal, and `--yes` doesn't count.
+ */
+extern dec needsPerson(target: ModelProperty);
+
+/**
  * A number that is a time since 1970, which a person sees as a date. `zero` is the word for
  * 0, where that isn't a time but means something such as `"never"`.
  */

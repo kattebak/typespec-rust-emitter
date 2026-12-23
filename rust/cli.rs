@@ -51,6 +51,9 @@ pub enum Effect {
     /// Needs a yes, also when the contract doesn't say what the operation does. A field that
     /// is harmless can make it unnecessary.
     Destroy,
+    /// The same, but only a person can confirm a value of these arguments that isn't
+    /// harmless, and `--yes` doesn't count.
+    DestroyByPerson(&'static [&'static str]),
 }
 
 /// Where a value of the contract has numbers that are times.
@@ -228,8 +231,15 @@ impl Command {
                 "Take the body from a JSON file, or - for standard input. Other arguments replace its fields",
             ));
         }
-        if self.effect == Effect::Destroy {
-            command = command.arg(flag("yes", "Go on without a question"));
+        let yes = flag("yes", "Go on without a question");
+        match self.effect {
+            Effect::Read | Effect::Change => {}
+            Effect::Destroy => command = command.arg(yes),
+            Effect::DestroyByPerson(names) => {
+                let names = names.join(" and --");
+                let help = format!("Go on without a question, except the one about --{names}");
+                command = command.arg(yes.help(help));
+            }
         }
         match self.permissions {
             [] => {}
@@ -269,9 +279,11 @@ impl Command {
         let mut fields = self.fields(matches).map_err(Error::Invalid)?;
         (self.check)(&fields).map_err(|error| Error::Invalid(error.to_string()))?;
         self.check_limits(&fields).map_err(Error::Invalid)?;
-        let can_harm = self.effect == Effect::Destroy && !self.is_harmless(&fields);
-        if can_harm && !matches.get_flag("yes") {
-            self.confirm()?;
+        let can_harm =
+            !matches!(self.effect, Effect::Read | Effect::Change) && !self.is_harmless(&fields);
+        let for_person = self.for_person(&fields);
+        if !for_person.is_empty() || (can_harm && !matches.get_flag("yes")) {
+            self.confirm(&for_person)?;
         }
         let is_json = matches.get_flag("json");
         let mut listing = Listing::default();
@@ -337,22 +349,38 @@ impl Command {
 
     /// Whether every field that can make the operation erase or send says that it doesn't.
     fn is_harmless(&self, fields: &Value) -> bool {
-        let mut marked = self.arguments.iter().filter_map(|argument| {
-            let (values, is_when_absent) = argument.harmless?;
-            Some(match self.sent(argument, fields) {
-                Some(value) => {
-                    let text = value.to_string();
-                    // The contract writes 1.0 as 1.
-                    let whole = text.strip_suffix(".0").unwrap_or(&text);
-                    values.contains(&text.as_str()) || values.contains(&whole)
-                }
-                None => is_when_absent,
-            })
-        });
+        let marked = |argument| self.sends_harmless(argument, fields);
+        let mut marked = self.arguments.iter().filter_map(marked);
         // Without any, nothing says so.
         marked
             .next()
             .is_some_and(|first| first && marked.all(|own| own))
+    }
+
+    /// Whether what the request has for an argument erases or sends nothing, also when that is
+    /// no value. `None` when the contract doesn't say.
+    fn sends_harmless(&self, argument: &Argument, fields: &Value) -> Option<bool> {
+        let (values, is_when_absent) = argument.harmless?;
+        let Some(value) = self.sent(argument, fields) else {
+            return Some(is_when_absent);
+        };
+        let text = value.to_string();
+        // The contract writes 1.0 as 1.
+        let whole = text.strip_suffix(".0").unwrap_or(&text);
+        Some(values.contains(&text.as_str()) || values.contains(&whole))
+    }
+
+    /// The arguments that make this request one that only a person can confirm.
+    fn for_person(&self, fields: &Value) -> Vec<&'static str> {
+        let Effect::DestroyByPerson(names) = self.effect else {
+            return Vec::new();
+        };
+        self.arguments
+            .iter()
+            .filter(|own| names.contains(&own.name))
+            .filter(|own| self.sends_harmless(own, fields) == Some(false))
+            .map(|own| own.name)
+            .collect()
     }
 
     /// What the request has for an argument, also when it comes from `--input`.
@@ -390,6 +418,10 @@ impl Command {
                 .map_err(|error| format!("{path}: {error}"))?,
             None => Value::Object(Map::new()),
         };
+        let is_of_fields = |own: &Argument| own.place == Place::Body && own.field.is_some();
+        if self.arguments.iter().any(is_of_fields) && !body.is_object() {
+            return Err("The input has to be a JSON object".to_owned());
+        }
         let mut fields = Map::new();
         for argument in self.arguments {
             let Some(value) = argument.value(matches)? else {
@@ -399,11 +431,8 @@ impl Command {
                 matches.value_source(argument.name) == Some(ValueSource::DefaultValue);
             match (argument.place, argument.field) {
                 (Place::Body, Some(field)) => {
-                    let body = body
-                        .as_object_mut()
-                        .ok_or("The input has to be a JSON object")?;
-                    if !is_fallback || !body.contains_key(field) {
-                        body.insert(field.to_owned(), value);
+                    if !is_fallback || body.get(field).is_none() {
+                        body[field] = value;
                     }
                 }
                 (_, Some(field)) => {
@@ -418,15 +447,21 @@ impl Command {
         Ok(fields.into())
     }
 
-    fn confirm(&self) -> Result<(), Error<()>> {
-        let name = self.name.join(" ");
-        if !std::io::stdin().is_terminal() {
-            let reason =
-                format!("{name} may be impossible to undo. Add --yes to go on without a question.");
-            return Err(Error::Invalid(reason));
+    /// Asks before a change. With arguments in `for_person`, somebody has to see the question.
+    fn confirm(&self, for_person: &[&str]) -> Result<(), Error<()>> {
+        let mut risk = format!("{} may be impossible to undo", self.name.join(" "));
+        let mut way = "Add --yes to go on without a question.";
+        let mut can_ask = std::io::stdin().is_terminal();
+        if !for_person.is_empty() {
+            risk += &format!(", because of --{}", for_person.join(" and --"));
+            way = "A person has to confirm it in a terminal, and --yes doesn't count.";
+            can_ask &= std::io::stderr().is_terminal();
+        }
+        if !can_ask {
+            return Err(Error::Invalid(format!("{risk}. {way}")));
         }
         let about = first_sentence(self.help);
-        eprint!("{about}\n{name} may be impossible to undo. Go on? [y/N] ");
+        eprint!("{about}\n{risk}. Go on? [y/N] ");
         let mut answer = String::new();
         std::io::stdin()
             .read_line(&mut answer)

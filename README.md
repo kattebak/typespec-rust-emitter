@@ -7,7 +7,7 @@ A TypeSpec emitter that writes a Rust client and a command line for an HTTP serv
 The package is a file on a [GitHub release](https://github.com/kattebak/typespec-rust-emitter/releases), and npm installs it by its address:
 
 ```sh
-npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.3.0/kattebak-typespec-rust-emitter-0.3.0.tgz
+npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.4.0/kattebak-typespec-rust-emitter-0.4.0.tgz
 ```
 
 ```yaml
@@ -97,6 +97,8 @@ model DeleteInput {
 
 It asks unless every field with the mark has a value from its mark, also when the value comes from `--input`. The command compares every digit of a number. A field that isn't there counts as its default in the contract. Without a default the contract doesn't say what the server does, so the command asks. It also asks when the field is missing from the body of a `PATCH`, because there it keeps the value it had.
 
+With `@needsPerson` next to it, as in `@harmlessWhen(false) @needsPerson permanent?: boolean = false;`, only a person can confirm any other value, or a missing field that isn't harmless. The command then asks in a terminal, also with `--yes`, and refuses without one. The help says so.
+
 **Exit codes.** 0 only for an answer that the contract has, 2 for wrong use, and 1 for anything else, also when a `@failureCount` says that a part wasn't done. A page with such failures is the last one, and shows them. A program that stops reading early, such as `head`, is no error for a command that reads. After a change it is, so that a lost result shows.
 
 ### Marks in the contract
@@ -122,6 +124,7 @@ op listMailboxes(): MailboxList;
 | `@commandColumns("a", "b")`          | Prints the items of a list as a table of these fields.                                                                                                                                                                              |
 | `@toolEffect(ToolEffect...)`         | `Read` and `Change` run at once, and `Destroy` asks first. Without a mark, a `GET` or a `HEAD` counts as `Read` and the rest as `Destroy`. An operation that sends mail needs `Destroy` too, because nobody can take it back.       |
 | `@harmlessWhen(value, ...)`          | On a parameter or a field of the body: the values with which the operation erases or sends nothing. See above. With this mark an operation counts as `Destroy`, whatever its `@toolEffect` is.                                      |
+| `@needsPerson`                       | Next to a `@harmlessWhen`: only a person in a terminal can confirm another value, and `--yes` doesn't count. See above.                                                                                                             |
 | `@unixTime("milliseconds", "never")` | On a number, or a scalar that is one: it is a time since 1970, in `"seconds"` or `"milliseconds"`. The second value is optional. It is the word for 0, where that isn't a time.                                                     |
 | `@failureCount`                      | On the body of an answer, or a field of it, that counts or lists what the server didn't do. The command prints the answer, and ends with 1 unless that is 0 or empty. It has to be a whole number or a list, and can't be optional. |
 | `@notCommand("reason")`              | Leaves the operation out of the commands, or every operation of an interface or a namespace. An interface that extends one with the mark has it too. The client keeps it, and so do other generators.                               |
@@ -196,12 +199,12 @@ A field the contract doesn't have is skipped. A known kind with a missing field 
 | `empty-not-command-reason` | error    | A `@notCommand` has no reason.                                                                                |
 | `invalid-failure-count`    | error    | Something with `@failureCount` is optional, or is neither a whole number nor a list.                          |
 | `invalid-unix-time`        | error    | Something with `@unixTime` isn't a number in JSON.                                                            |
-| `misplaced-mark`           | error    | A command can reach a `@harmlessWhen`, a `@failureCount` or a `@unixTime`, and can't use it there. See below. |
+| `misplaced-mark`           | error    | A command reaches a `@harmlessWhen`, `@needsPerson`, `@failureCount` or `@unixTime` it cannot use. See below. |
 | `unknown-command-column`   | error    | The items of the answer don't have a field from `@commandColumns`, or there is no list.                       |
 | `unsupported-type`         | error    | The emitter can't write a type that is right for every value. See below.                                      |
 | `untagged-union`           | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`.                |
 
-No mark gets lost without a word. The emitter compares every mark that a command can reach in the contract with the marks the command uses, and one that is left over is `misplaced-mark`. A `@harmlessWhen` has to be on a parameter or a field of the body itself, and a `@failureCount` on the body of an answer or a field of it. A `@unixTime` can be anywhere in an answer, but not in a union that became JSON. A field that replaces one of a base model needs the mark itself. The marks of an operation that isn't a command don't count, and neither does a `@failureCount` in a refusal or a `@unixTime` in a request.
+No mark gets lost without a word. The emitter compares every mark that a command can reach in the contract with the marks the command uses, and one that is left over is `misplaced-mark`. A `@harmlessWhen` has to be on a parameter or a field of the body itself. A `@needsPerson` has to be next to one. A `@failureCount` has to be on the body of an answer or a field of it. A `@unixTime` can be anywhere in an answer, but not in a union that became JSON. A field that replaces one of a base model needs the mark itself. The marks of an operation that isn't a command don't count, and neither does a `@failureCount` in a refusal or a `@unixTime` in a request.
 
 These are `unsupported-type`:
 
@@ -214,6 +217,10 @@ These are `unsupported-type`:
 - Tuples.
 - A cookie, a parameter that is a structure, and a path parameter that is optional, a list or keeps its slashes.
 - Two answers with one status and different types, an answer that can lack its body, and a body in the answer to a `HEAD`.
+
+## From 0.3.0 to 0.4.0
+
+`cli::Effect` has a new variant, `DestroyByPerson`, so a program with a `match` of its own on every `Effect` has to add it. An `--input` file for a body with fields now always has to hold a JSON object.
 
 ## From 0.2.0 to 0.3.0
 

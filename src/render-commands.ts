@@ -31,6 +31,11 @@ function renderCommand(command: Command): string {
 	const { page } = command;
 	const operation = `client::${command.operation.request.name}`;
 	const list = command.arguments.map(renderArgument).join("");
+	const asked = command.arguments.filter(({ needsPerson }) => needsPerson);
+	const effect =
+		asked.length > 0
+			? `DestroyByPerson(${renderList(asked.map(({ name }) => name))})`
+			: command.operation.effect;
 	return renderStruct(
 		"Command",
 		{
@@ -39,7 +44,7 @@ function renderCommand(command: Command): string {
 			call: `&<${operation} as http::Operation>::CALL`,
 			check: `http::check::<${operation}>`,
 			read: `http::read_any::<${operation}>`,
-			effect: `Effect::${command.operation.effect}`,
+			effect: `Effect::${effect}`,
 			permissions: renderList(command.permissions),
 			arguments: list === "" ? "&[]" : `&[\n${list}        ]`,
 			page: page

@@ -150,6 +150,7 @@ export type Mark =
 	| "@continuationToken"
 	| "@failureCount"
 	| "@harmlessWhen"
+	| "@needsPerson"
 	| "@pageItems"
 	| "@unixTime";
 
