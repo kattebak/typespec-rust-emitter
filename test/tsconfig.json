@@ -1,0 +1,12 @@
+{
+	"extends": "../tsconfig.json",
+	"compilerOptions": {
+		"noEmit": true,
+		"rootDir": "..",
+		"module": "NodeNext",
+		"moduleResolution": "nodenext",
+		"target": "ES2022"
+	},
+	"include": ["../src/**/*", "samples.ts"],
+	"exclude": []
+}
