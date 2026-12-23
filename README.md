@@ -196,7 +196,7 @@ A field the contract doesn't have is skipped. A known kind with a missing field 
 | `unsupported-type`         | error    | The emitter can't write a type that is right for every value. See below.                                      |
 | `untagged-union`           | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`.                |
 
-No mark gets lost without a word. The emitter compares every mark that a command can reach in the contract with the marks the command uses, and one that is left over is `misplaced-mark`. A `@harmlessWhen` has to be on a parameter or a field of the body itself, and a `@failureCount` on the body of an answer or a field of it. A `@unixTime` can be anywhere in an answer, but not in a union that became JSON. The marks of an operation that isn't a command don't count, and neither does a `@failureCount` in a refusal or a `@unixTime` in a request.
+No mark gets lost without a word. The emitter compares every mark that a command can reach in the contract with the marks the command uses, and one that is left over is `misplaced-mark`. A `@harmlessWhen` has to be on a parameter or a field of the body itself, and a `@failureCount` on the body of an answer or a field of it. A `@unixTime` can be anywhere in an answer, but not in a union that became JSON. A field that replaces one of a base model needs the mark itself. The marks of an operation that isn't a command don't count, and neither does a `@failureCount` in a refusal or a `@unixTime` in a request.
 
 These are `unsupported-type`:
 

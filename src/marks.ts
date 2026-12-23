@@ -66,6 +66,16 @@ export function checkMarks(
 			"@failureCount",
 			command.failures.map(({ source }) => source),
 		);
+		// Before the marks of a refusal count as used, because a success can share one.
+		const uncounted = operation.answers.flatMap(({ source, isRefusal }) =>
+			isRefusal
+				? []
+				: only(
+						marksIn(program, source.type, Visibility.Read),
+						"@failureCount",
+						failures,
+					),
+		);
 		// A refusal ends the command with 1, whatever it counts.
 		const refused = operation.answers.flatMap(({ source, isRefusal }) =>
 			isRefusal ? marksIn(program, source.type, Visibility.Read) : [],
@@ -74,6 +84,7 @@ export function checkMarks(
 		const lost = [
 			...only(sent, "@harmlessWhen", harmless),
 			...only(sent, "@failureCount", elsewhere),
+			...uncounted,
 			...only(answered, "@failureCount", failures),
 			...only(answered, "@harmlessWhen", elsewhere),
 			...only(answered, "@unixTime", contract.times),
@@ -156,13 +167,26 @@ function only(
 	return all.filter((own) => own.mark === mark && !used.has(own.place));
 }
 
+/**
+ * The places of a mark on these fields, and on the fields of base models that they replace.
+ * A field that replaces one with a mark and has none itself uses neither.
+ */
 function placesOf(
 	mark: Marked["mark"],
 	sources: (ModelProperty | undefined)[],
 ): Set<object> {
-	return new Set(
-		sources.flatMap((source) => (source && placeOf(source, mark)) ?? []),
-	);
+	const places = new Set<object>();
+	for (const source of sources) {
+		const own = source && placeOf(source, mark);
+		if (!own) continue;
+		places.add(own);
+		for (let base = source.model?.baseModel; base; base = base.baseModel) {
+			const replaced = base.properties.get(source.name);
+			const place = replaced && placeOf(replaced, mark);
+			if (place) places.add(place);
+		}
+	}
+	return places;
 }
 
 function marksIn(

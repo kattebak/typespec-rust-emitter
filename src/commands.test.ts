@@ -360,6 +360,10 @@ test("a mark that is about something else isn't lost", async () => {
 		"model Unused { inner: Named[]; counts: Counts[]; } /** x */ op read(): void;",
 		`model Draft { @visibility(Lifecycle.Create) @harmlessWhen(false) send?: boolean = false; text: string; }
 		/** x */ @post op create(@body draft: Draft): Draft; /** x */ @patch(#{ implicitOptionality: true }) op update(@body drafts: Draft[]): void;`,
+		// The field that replaces the one of the base has the mark too.
+		`model Heir extends Named { @harmlessWhen(false) permanent: boolean; }
+		model Total extends Counts { @failureCount failed: int32; }
+		/** x */ @post op drop(@body input: Heir): Total;`,
 		// The nearest mark counts.
 		`@unixTime("seconds") scalar Moment extends int64;
 		/** x */ op read(): { @unixTime("milliseconds") at: Moment };`,
@@ -379,6 +383,15 @@ test("a mark that no command uses in its own place is refused", async () => {
 		"/** x */ @post op move(@bodyRoot input: { @bodyIgnore @harmlessWhen(1) level?: int32; a: string }): void;",
 		`model Report { @failureCount failed: int32; }
 		/** x */ @post op move(): Report; /** x */ @route("/b") @post op check(): { reports: Report[] };`,
+		// A refusal has the same mark, and only there it doesn't matter.
+		"/** x */ @post op move(): { @statusCode @failureCount status: 200 | 409; message: string };",
+		`model Failed { @header @failureCount failed: string; }
+		@error model Refused { @statusCode _: 409; ...Failed; }
+		/** x */ @post op move(): { ...Failed; message: string } | Refused;`,
+		// The field that replaces the one of the base has no mark, so nothing would ask.
+		`model Named { @harmlessWhen(false) permanent?: boolean = false; }
+		model Heir extends Named { permanent: boolean; }
+		/** x */ @toolEffect(ToolEffect.Change) @post op drop(@body input: Heir): void;`,
 	]) {
 		const { codes } = await resolve(code);
 		assert.deepEqual(codes, ["misplaced-mark"], code);
