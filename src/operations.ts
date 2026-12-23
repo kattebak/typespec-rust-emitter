@@ -1,4 +1,5 @@
 import { STATUS_CODES } from "node:http";
+import { getToolEffect } from "@kattebak/typespec-mcp-emitter";
 import { getDoc, isErrorModel, type Program } from "@typespec/compiler";
 import {
 	getAllHttpServices,
@@ -13,6 +14,9 @@ import { claimName, toPascalCase, toTypeName } from "./names.js";
 import {
 	type Declaration,
 	type Field,
+	fieldsOf,
+	findMark,
+	hasMark,
 	type Payload,
 	type TypeRef,
 	TypeResolver,
@@ -34,10 +38,14 @@ export interface Answer extends Payload {
 	isRefusal: boolean;
 }
 
+/** What an operation does on the server. `Destroy` can be impossible to undo. */
+export type Effect = "Read" | "Change" | "Destroy";
+
 export interface Operation {
 	/** The operation id of the OpenAPI emitter, which servers put in their logs. */
 	id: string;
 	http: HttpOperation;
+	effect: Effect;
 	/** The struct of its parameters and its body. */
 	request: Declaration;
 	parameters: Parameter[];
@@ -89,6 +97,7 @@ function resolveOperation(
 
 	const { body } = http.parameters;
 	const type = resolver.body(body, visibility, { owner, member: "Body" });
+	const effect = resolveEffect(program, http, fields, type);
 	const taken = new Set(fields.map((field) => field.name));
 	const field = claimName("body", taken, "Value");
 	if (type) {
@@ -108,6 +117,7 @@ function resolveOperation(
 	return {
 		id: resolveOperationId(program, operation),
 		http,
+		effect,
 		request: {
 			name: toTypeName(name),
 			doc: getDoc(program, operation),
@@ -119,6 +129,55 @@ function resolveOperation(
 		body: body && type && { field, contentType: body.contentTypes[0], type },
 		answers,
 	};
+}
+
+/**
+ * What the contract says it does. Without a mark, only a GET or a HEAD is sure to do no
+ * harm. A field with a @harmlessWhen says that any other value does some.
+ */
+function resolveEffect(
+	program: Program,
+	{ operation, verb, parameters }: HttpOperation,
+	fields: Field[],
+	body: TypeRef | undefined,
+): Effect {
+	const top = [...fields, ...fieldsOf(body)];
+	const inside = top.flatMap(({ type }) => harmlessInside(type));
+	// A body that isn't a struct is one value.
+	if (body && fieldsOf(body).length === 0) inside.push(...harmlessInside(body));
+	const property = parameters.body?.property;
+	if (property && findMark(property, "@harmlessWhen")) {
+		inside.push(property.name);
+	}
+	for (const name of new Set(inside)) {
+		reportDiagnostic(program, {
+			code: "misplaced-harmless-when",
+			format: { name, operation: operation.name },
+			target: operation,
+		});
+	}
+	if (top.some((field) => hasMark(field, "@harmlessWhen"))) return "Destroy";
+	const isGet = verb === "get" || verb === "head";
+	return getToolEffect(program, operation) ?? (isGet ? "Read" : "Destroy");
+}
+
+/** The fields anywhere in a type that have a @harmlessWhen. */
+function harmlessInside(
+	type: TypeRef,
+	seen = new Set<Declaration>(),
+): string[] {
+	if (type.kind === "builtin") return [];
+	if (type.kind !== "declared") return harmlessInside(type.of, seen);
+	const { declaration } = type;
+	if (seen.has(declaration)) return [];
+	seen.add(declaration);
+	const { shape } = declaration;
+	const own = fieldsOf(type).filter((field) => hasMark(field, "@harmlessWhen"));
+	const inner = shape.kind === "union" ? shape.variants : fieldsOf(type);
+	return [
+		...own.map(({ name }) => name),
+		...inner.flatMap((part) => harmlessInside(part.type, seen)),
+	];
 }
 
 function resolveParameter(

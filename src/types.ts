@@ -29,15 +29,15 @@ import {
 	type MetadataInfo,
 	Visibility,
 } from "@typespec/http";
-import { reportDiagnostic } from "./lib.js";
+import { reportDiagnostic, stateKeys, type UnixTime } from "./lib.js";
 import { toPascalCase, toTypeName } from "./names.js";
 
 export type TypeRef =
-	| { kind: "builtin"; name: string }
+	| { kind: "builtin"; name: string; time?: UnixTime }
 	| { kind: "option"; of: TypeRef }
 	| { kind: "list"; of: TypeRef }
 	| { kind: "map"; of: TypeRef }
-	| { kind: "declared"; declaration: Declaration };
+	| { kind: "declared"; declaration: Declaration; time?: UnixTime };
 
 export interface Field {
 	name: string;
@@ -133,6 +133,35 @@ function isJson({ contentTypes }: HttpPayloadBody): boolean {
 /** The number the contract writes, or NaN when JavaScript can't hold it. */
 function exactNumber(number: Numeric): number {
 	return number.asNumber() ?? Number.NaN;
+}
+
+/** The fields of a struct, and nothing for any other type. */
+export function fieldsOf(type: TypeRef | undefined): Field[] {
+	const shape = type?.kind === "declared" ? type.declaration.shape : undefined;
+	return shape?.kind === "struct" ? shape.fields : [];
+}
+
+/** Whether the compiler has this mark on the property that a field comes from. */
+export function hasMark({ source }: Field, mark: string): boolean {
+	return Boolean(source && findMark(source, mark));
+}
+
+export function findMark(source: ModelProperty, mark: string) {
+	return source.decorators.find(({ definition }) => definition?.name === mark);
+}
+
+/** The Rust type of a plain value, whatever the contract calls it. */
+export function baseName(type: TypeRef): string | undefined {
+	if (type.kind === "builtin") return type.name;
+	if (type.kind !== "declared") return undefined;
+	const { shape } = type.declaration;
+	if (shape.kind === "newtype") return shape.of;
+	if (shape.kind !== "enum") return undefined;
+	return shape.of === "string" ? "String" : "i64";
+}
+
+export function isNumber(type: TypeRef): boolean {
+	return /^[iuf]\d/.test(baseName(type) ?? "");
 }
 
 /** What an answer holds. */
@@ -253,13 +282,39 @@ export class TypeResolver {
 		place: Place,
 	): TypeRef {
 		const encoded = getEncode(this.#program, property);
-		return this.reference(encoded?.type ?? property.type, visibility, place);
+		const type = encoded?.type ?? property.type;
+		return this.#timed(property, this.reference(type, visibility, place));
+	}
+
+	/** Gives the numbers in a type the time that the property or the scalar says they are. */
+	#timed(source: ModelProperty | Scalar, type: TypeRef): TypeRef {
+		const time = this.#time(source);
+		if (!time) return type;
+		if (type.kind === "builtin" || type.kind === "declared") {
+			if (isNumber(type)) return { ...type, time };
+			reportDiagnostic(this.#program, {
+				code: "invalid-unix-time",
+				format: { name: source.name },
+				target: source,
+			});
+			return type;
+		}
+		return { ...type, of: this.#timed(source, type.of) };
+	}
+
+	#time(source: ModelProperty | Scalar): UnixTime | undefined {
+		const mark = this.#program.stateMap(stateKeys.unixTime).get(source);
+		if (mark) return mark;
+		const encoding = getEncode(this.#program, source)?.encoding;
+		if (encoding === "unixTimestamp") return { unit: "seconds" };
+		const base = source.kind === "Scalar" ? source.baseScalar : undefined;
+		return base && this.#time(base);
 	}
 
 	reference(type: Type, visibility: Visibility, place: Place): TypeRef {
 		switch (type.kind) {
 			case "Scalar":
-				return this.#scalar(type, place);
+				return this.#timed(type, this.#scalar(type, place));
 			case "Enum":
 				return this.#literals([{ type }], type, place);
 			case "EnumMember":

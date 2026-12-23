@@ -1,8 +1,10 @@
 import "@kattebak/typespec-rust-emitter";
 import "@typespec/http";
+import "@typespec/openapi";
 
 using Kattebak.Rust;
 using TypeSpec.Http;
+using TypeSpec.OpenAPI;
 
 @service(#{ title: "Pet Store" })
 namespace PetStore;
@@ -147,6 +149,45 @@ model Fed {
   @failureCount missed: int32;
 }
 
+@unixTime("milliseconds")
+scalar Moment extends int64;
+
+model Seen {
+  kind: "seen";
+  at: Moment;
+}
+
+model Missed {
+  kind: "missed";
+
+  @doc("How many times, and not when.")
+  at: int32;
+}
+
+union Outcome {
+  seen: Seen,
+  missed: Missed,
+}
+
+model Visit {
+  @unixTime("seconds") startsAt: float64 | null;
+  @unixTime("milliseconds", "never") paidAt: int64;
+  minutes: int32;
+  outcomes: Outcome[];
+  reminders: Record<Moment>;
+  previous?: Visit;
+}
+
+model Trip {
+  @harmlessWhen("park", "yard") to?: string;
+  @harmlessWhen(false) forGood?: boolean = false;
+}
+
+model Travelled {
+  moved: string[];
+  @failureCount left: string[];
+}
+
 @error
 model Refused {
   @statusCode status: 409;
@@ -174,6 +215,15 @@ interface Pets {
   };
   #suppress "@typespec/http/metadata-ignored" "Covers a body that keeps its @path property"
   @put @route("/tag") tag(@body tag: Tag): void;
+  @get @route("/{id}/visits") visits(@path id: PetId): Visit[];
+  @extension("x-scope", "pets:read pets:write pets:move")
+  @post
+  @route("/travel")
+  travel(@body trip: Trip): Travelled;
+  @notCommand("Only the door itself calls it.")
+  @post
+  @route("/door")
+  door(): OkResponse;
   @post
   @route("/feed")
   feed(): Fed;

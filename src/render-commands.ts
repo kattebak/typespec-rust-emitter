@@ -1,14 +1,16 @@
 import type { Argument, Command, Kind, Range } from "./commands.js";
 import { renderLiteral } from "./render.js";
+import { renderTimes, renderTimesModule } from "./render-times.js";
 
 /** Writes the table that the command line is built from. */
 export function renderCommands(commands: Command[]): string {
-	return `use super::cli::{Argument, Choice, Command, Effect, Kind, Place};
+	const times = renderTimesModule(commands.map(({ operation }) => operation));
+	return `use super::cli::{Argument, Choice, Command, Effect, Kind, Place, Times};
 use super::{client, http};
 
 pub static COMMANDS: &[Command] = &[
 ${commands.map(renderCommand).join("")}];
-`;
+${times}`;
 }
 
 function renderStruct(
@@ -35,8 +37,8 @@ function renderCommand(command: Command): string {
 			call: `&<${operation} as http::Operation>::CALL`,
 			check: `http::check::<${operation}>`,
 			read: `http::read_any::<${operation}>`,
-			effect: `Effect::${command.effect}`,
-			permission: renderOption(command.permission),
+			effect: `Effect::${command.operation.effect}`,
+			permissions: renderList(command.permissions),
 			arguments: list === "" ? "&[]" : `&[\n${list}        ]`,
 			page: page
 				? `Some((${renderLiteral(page.parameter)}, ${renderLiteral(page.field)}))`
@@ -45,13 +47,14 @@ function renderCommand(command: Command): string {
 			items: renderOption(command.items?.field),
 			columns: renderList(command.columns),
 			failures: renderList(command.failures),
+			times: renderTimes(command.operation),
 		},
 		1,
 	);
 }
 
 function renderArgument(argument: Argument): string {
-	const { items, isRequired } = argument;
+	const { items, isRequired, harmless } = argument;
 	return renderStruct(
 		"Argument",
 		{
@@ -66,6 +69,9 @@ function renderArgument(argument: Argument): string {
 				: "None",
 			fallback: renderOption(argument.fallback),
 			cleared_by: renderOption(argument.clearedBy),
+			harmless: harmless
+				? `Some((${renderList(harmless.values)}, ${harmless.isWhenAbsent}))`
+				: "None",
 		},
 		3,
 	);

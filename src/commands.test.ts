@@ -4,6 +4,7 @@ import { resolvePath } from "@typespec/compiler";
 import { createTester } from "@typespec/compiler/testing";
 import { resolveCommands } from "./commands.js";
 import { resolveContract } from "./operations.js";
+import { renderTimesModule } from "./render-times.js";
 
 const tester = createTester(resolvePath(import.meta.dirname, ".."), {
 	libraries: [
@@ -24,7 +25,7 @@ async function resolve(code: string) {
 	const codes = program.diagnostics
 		.filter(({ severity }) => severity === "error")
 		.map(({ code }) => code.replace("@kattebak/typespec-rust-emitter/", ""));
-	return { commands, codes };
+	return { program, commands, codes };
 }
 
 test("a name comes from the address and the operation", async () => {
@@ -63,7 +64,7 @@ test("the marks of the contract win", async () => {
 	`);
 	assert.deepEqual(codes, []);
 	assert.deepEqual(
-		commands.map(({ name, effect }) => [name, effect]),
+		commands.map(({ name, operation }) => [name, operation.effect]),
 		[
 			["folders list", "Read"],
 			["label delete", "Destroy"],
@@ -72,7 +73,7 @@ test("the marks of the contract win", async () => {
 		],
 	);
 	assert.deepEqual(commands[0].columns, ["path", "id"]);
-	assert.equal(commands[0].permission, "mail:read");
+	assert.deepEqual(commands[0].permissions, ["mail:read"]);
 });
 
 test("without a mark only a GET or a HEAD runs at once, and only what reads goes on by itself", async () => {
@@ -89,7 +90,7 @@ test("without a mark only a GET or a HEAD runs at once, and only what reads goes
 	assert.deepEqual(
 		commands.map((command) => [
 			command.name,
-			command.effect,
+			command.operation.effect,
 			command.page?.field,
 			command.arguments.map(({ name }) => name),
 		]),
@@ -132,8 +133,21 @@ test("a mark that can't be right stops the build", async () => {
 			"invalid-failure-count",
 		],
 		[
-			"/** x */ @post op move(): { @failureCount failed: string[]; };",
+			"/** x */ @post op move(): { @failureCount failed: string; };",
 			"invalid-failure-count",
+		],
+		[
+			"/** x */ @post op move(): { @failureCount failed: string[] | null; };",
+			"invalid-failure-count",
+		],
+		['/** x */ @notCommand(" ") op ping(): void;', "empty-not-command-reason"],
+		[
+			'/** x */ op read(): { @unixTime("seconds") at: string; };',
+			"invalid-unix-time",
+		],
+		[
+			'/** x */ op read(): { @unixTime("seconds") @encode(string) at: int64; };',
+			"invalid-unix-time",
 		],
 	]) {
 		const { codes } = await resolve(code);
@@ -153,4 +167,137 @@ test("a parameter or an answer the client can't send or tell apart is refused", 
 		const { codes } = await resolve(operation.replace("op ", "/** x */ op "));
 		assert.deepEqual(codes, ["unsupported-type"], operation);
 	}
+});
+
+test("an operation is left out of the commands by itself or by what it is in", async () => {
+	const { program, commands, codes } = await resolve(`
+		/** x */ @notCommand("a") @route("/a") op readA(): void;
+		@notCommand("b") @route("/b") interface B { /** x */ read(): void; }
+		@notCommand("c") namespace C {
+			namespace Inner { @route("/c") interface D { /** x */ read(): void; } }
+			/** x */ @route("/e") op readE(): void;
+		}
+		/** x */ @route("/f") op readF(): void;
+	`);
+	assert.deepEqual(codes, []);
+	assert.deepEqual(
+		commands.map(({ operation }) => operation.http.path),
+		["/f"],
+	);
+	assert.deepEqual(
+		resolveContract(program).operations.map(({ http }) => http.path),
+		["/a", "/b", "/c", "/e", "/f"],
+	);
+});
+
+test("a permission can be more than one", async () => {
+	const { commands } = await resolve(`
+		/** x */ @extension("x-scope", "mail:read  mail:send") op reply(): void;
+	`);
+	assert.deepEqual(commands[0].permissions, ["mail:read", "mail:send"]);
+});
+
+test("a field makes an operation harmless only with a value the contract names", async () => {
+	const harmless = async (code: string) => {
+		const { commands, codes } = await resolve(`
+			enum Way { Trash: "trash", Erase: "erase" }
+			model Named { @harmlessWhen(false) permanent?: boolean = false; }
+			${code}
+		`);
+		assert.deepEqual(codes, [], code);
+		const [{ operation, arguments: all }] = commands;
+		return [operation.effect, ...all.map((argument) => argument.harmless)];
+	};
+	const no = ["false"];
+	for (const [code, expected] of [
+		[
+			"@delete op drop(@query @harmlessWhen(false) permanent?: boolean = false): void;",
+			{ values: no, isWhenAbsent: true },
+		],
+		[
+			"@delete op drop(@query @harmlessWhen(false) permanent?: boolean): void;",
+			{ values: no, isWhenAbsent: false },
+		],
+		[
+			"@delete op drop(@query @harmlessWhen(false) permanent?: boolean = true): void;",
+			{ values: no, isWhenAbsent: false },
+		],
+		[
+			"@delete op drop(@query @harmlessWhen(Way.Trash) way?: Way = Way.Trash): void;",
+			{ values: ['"trash"'], isWhenAbsent: true },
+		],
+		[
+			"@post op drop(@body input: { ...Named }): void;",
+			{ values: no, isWhenAbsent: true },
+		],
+		// What isn't in a patch stays as it was, and that isn't the default.
+		[
+			"@patch(#{ implicitOptionality: true }) op drop(@body input: Named): void;",
+			{ values: no, isWhenAbsent: false },
+		],
+		[
+			"@patch op drop(@body input: MergePatchUpdate<Named>): void;",
+			{ values: no, isWhenAbsent: false },
+		],
+		// The mark is about harm, so it counts more than one that says there is none.
+		[
+			"@get op drop(@query @harmlessWhen(false) permanent?: boolean): void;",
+			{ values: no, isWhenAbsent: false },
+		],
+		[
+			"@toolEffect(ToolEffect.Change) @post op drop(@body input: Named): void;",
+			{ values: no, isWhenAbsent: true },
+		],
+	] as const) {
+		assert.deepEqual(await harmless(`/** x */ ${code}`), ["Destroy", expected]);
+	}
+});
+
+test("a field that a command can't find when it matters is refused", async () => {
+	for (const body of [
+		"input: { options: Named }",
+		"input: { all: Named[] }",
+		"input: Named[]",
+		"input: Tree",
+		'input: { kind: "a", ...Named } | { kind: "b" }',
+		"@harmlessWhen(false) permanent: boolean",
+	]) {
+		const { codes } = await resolve(`
+			model Named { @harmlessWhen(false) permanent?: boolean = false; }
+			model Tree { ...Named; inner?: Tree; }
+			/** x */ @toolEffect(ToolEffect.Change) @post op drop(@header contentType: "application/json", @body ${body}): void;
+		`);
+		assert.deepEqual(codes, ["misplaced-harmless-when"], body);
+	}
+});
+
+test("a time is found by its mark, its encoding or its scalar", async () => {
+	const { commands, codes } = await resolve(`
+		@unixTime("milliseconds") scalar Moment extends int64;
+		scalar Later extends Moment;
+		model Times {
+			@unixTime("milliseconds", "never") marked: int64;
+			@encode("unixTimestamp", int64) encoded: utcDateTime;
+			standard: unixTimestamp32;
+			scalars: Later[];
+			@unixTime("seconds") other?: Moment | null;
+			text: utcDateTime;
+			count: int64;
+		}
+		/** x */ op read(): { ...Times };
+	`);
+	assert.deepEqual(codes, []);
+	const written = renderTimesModule(commands.map(({ operation }) => operation));
+	assert.ok(
+		written.includes(
+			`Times::Fields(&[${[
+				'("marked", &Times::Milliseconds(Some("never")))',
+				'("encoded", &Times::Seconds(None))',
+				'("standard", &Times::Seconds(None))',
+				'("scalars", &Times::Each(&Times::Milliseconds(None)))',
+				'("other", &Times::Seconds(None))',
+			].join(", ")}])`,
+		),
+		written,
+	);
 });

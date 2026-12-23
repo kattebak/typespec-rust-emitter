@@ -24,6 +24,13 @@ pub fn is_control(character: char) -> bool {
     character.is_control() || turns_text
 }
 
+/// A time since 1970 as the contract writes its other dates, in UTC and to the second.
+/// Nothing for a number that is no time in any calendar.
+pub fn date(seconds: i64) -> Option<String> {
+    let time = jiff::Timestamp::from_second(seconds).ok()?;
+    Some(time.to_string())
+}
+
 /// A string or a number that the contract gives a name of its own.
 macro_rules! newtype {
     ($(#[$meta:meta])* pub struct $name:ident($inner:ty);) => {

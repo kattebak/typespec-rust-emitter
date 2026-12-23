@@ -1,9 +1,12 @@
 import type {
 	DecoratorContext,
+	Interface,
 	ModelProperty,
+	Namespace,
 	Operation,
+	Scalar,
 } from "@typespec/compiler";
-import { reportDiagnostic, stateKeys } from "./lib.js";
+import { reportDiagnostic, stateKeys, type UnixTime } from "./lib.js";
 
 function commandName(
 	{ program, decoratorTarget }: DecoratorContext,
@@ -28,9 +31,40 @@ function commandColumns(
 	program.stateMap(stateKeys.commandColumns).set(target, columns);
 }
 
-/** The compiler keeps the mark with the property, also where a model spreads it. */
+function notCommand(
+	{ program, decoratorTarget }: DecoratorContext,
+	target: Operation | Interface | Namespace,
+	reason: string,
+): void {
+	if (reason.trim() === "") {
+		reportDiagnostic(program, {
+			code: "empty-not-command-reason",
+			target: decoratorTarget,
+		});
+	}
+	program.stateMap(stateKeys.notCommand).set(target, reason);
+}
+
+function unixTime(
+	{ program }: DecoratorContext,
+	target: ModelProperty | Scalar,
+	unit: UnixTime["unit"],
+	zero?: string,
+): void {
+	program.stateMap(stateKeys.unixTime).set(target, { unit, zero });
+}
+
+/** The compiler keeps these marks with the property, also where a model spreads it. */
+function harmlessWhen(_: DecoratorContext, _target: ModelProperty): void {}
 function failureCount(_: DecoratorContext, _target: ModelProperty): void {}
 
 export const $decorators = {
-	"Kattebak.Rust": { commandName, commandColumns, failureCount },
+	"Kattebak.Rust": {
+		commandName,
+		commandColumns,
+		notCommand,
+		harmlessWhen,
+		unixTime,
+		failureCount,
+	},
 };

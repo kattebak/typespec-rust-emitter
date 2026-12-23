@@ -4,6 +4,12 @@ export interface EmitterOptions {
 	"permission-extension"?: string;
 }
 
+/** A number that is a time since 1970, and the word for 0 where that isn't a time. */
+export interface UnixTime {
+	unit: "seconds" | "milliseconds";
+	zero?: string;
+}
+
 export const $lib = createTypeSpecLibrary({
 	name: "@kattebak/typespec-rust-emitter",
 	diagnostics: {
@@ -28,7 +34,23 @@ export const $lib = createTypeSpecLibrary({
 		"invalid-failure-count": {
 			severity: "error",
 			messages: {
-				default: paramMessage`"${"name"}" has a @failureCount, so it has to be a whole number that every answer has.`,
+				default: paramMessage`"${"name"}" has a @failureCount, so it has to be a whole number or a list that every answer has.`,
+			},
+		},
+		"empty-not-command-reason": {
+			severity: "error",
+			messages: { default: "A @notCommand needs a reason." },
+		},
+		"misplaced-harmless-when": {
+			severity: "error",
+			messages: {
+				default: paramMessage`"${"name"}" has a @harmlessWhen, but ${"operation"} has it inside another value. Only a parameter or a field of the body itself can have one.`,
+			},
+		},
+		"invalid-unix-time": {
+			severity: "error",
+			messages: {
+				default: paramMessage`"${"name"}" has a @unixTime, so it has to be a number.`,
 			},
 		},
 		"duplicate-type-name": {
@@ -53,6 +75,8 @@ export const $lib = createTypeSpecLibrary({
 	state: {
 		commandName: { description: "The command an operation is" },
 		commandColumns: { description: "The columns a command prints" },
+		notCommand: { description: "Why an operation isn't a command" },
+		unixTime: { description: "The unit of a time that is a number" },
 	},
 	emitter: {
 		options: {

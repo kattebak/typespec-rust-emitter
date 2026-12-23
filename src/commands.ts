@@ -1,7 +1,4 @@
-import {
-	getNotToolReason,
-	getToolEffect,
-} from "@kattebak/typespec-mcp-emitter";
+import { getNotToolReason } from "@kattebak/typespec-mcp-emitter";
 import {
 	getDoc,
 	getMaxItems,
@@ -11,17 +8,30 @@ import {
 	getMinLength,
 	getMinValue,
 	getSummary,
+	type Interface,
 	isSecret,
 	type ModelProperty,
+	type Namespace,
 	type Program,
 	serializeValueAsJson,
 	type Type,
+	type Operation as TypeSpecOperation,
+	type Value,
 } from "@typespec/compiler";
 import { getExtensions } from "@typespec/openapi";
 import { reportDiagnostic, stateKeys } from "./lib.js";
 import { claimName, toKebabCase, toSentence } from "./names.js";
 import type { Answer, Operation } from "./operations.js";
-import type { Field, Member, TypeRef } from "./types.js";
+import {
+	baseName,
+	type Field,
+	fieldsOf,
+	findMark,
+	hasMark,
+	isNumber,
+	type Member,
+	type TypeRef,
+} from "./types.js";
 
 export interface Range {
 	min?: number;
@@ -51,6 +61,8 @@ export interface Argument {
 	fallback?: string;
 	/** The argument that sends `null`. */
 	clearedBy?: string;
+	/** The values, as JSON, with which the operation erases or sends nothing. */
+	harmless?: { values: string[]; isWhenAbsent: boolean };
 }
 
 export interface Command {
@@ -58,9 +70,7 @@ export interface Command {
 	name: string;
 	doc: string;
 	operation: Operation;
-	/** What it does on the server. `Destroy` needs a yes before it goes on. */
-	effect: "Read" | "Change" | "Destroy";
-	permission?: string;
+	permissions: string[];
 	arguments: Argument[];
 	/**
 	 * The parameter and the field of the answer that hold the token of the next page. Only
@@ -84,7 +94,9 @@ export function resolveCommands(
 	permissionExtension?: string,
 ): Command[] {
 	const operations = all.filter(
-		({ http }) => getNotToolReason(program, http.operation) === undefined,
+		({ http: { operation } }) =>
+			getNotToolReason(program, operation) === undefined &&
+			!isNotCommand(program, operation),
 	);
 	const names = nameCommands(program, operations);
 	const commands = operations.map((operation, index) =>
@@ -93,24 +105,34 @@ export function resolveCommands(
 	return commands.sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
+/** Whether the operation, or what it is in, has a @notCommand. */
+function isNotCommand(
+	program: Program,
+	target: TypeSpecOperation | Interface | Namespace,
+): boolean {
+	const owner =
+		(target.kind === "Operation" ? target.interface : undefined) ??
+		target.namespace;
+	return (
+		program.stateMap(stateKeys.notCommand).has(target) ||
+		(owner !== undefined && isNotCommand(program, owner))
+	);
+}
+
 function resolveCommand(
 	program: Program,
 	operation: Operation,
 	name: string,
 	permissionExtension?: string,
 ): Command {
-	const { http, request, body } = operation;
+	const { http, effect, request, body } = operation;
 	const target = http.operation;
 	const answers = operation.answers.filter(({ isRefusal }) => !isRefusal);
 	const answer = answers[0]?.body;
 	const answered = fieldsOf(answer);
-	// Without a mark, only a GET or a HEAD is sure to do no harm.
-	const isGet = http.verb === "get" || http.verb === "head";
-	const effect = getToolEffect(program, target) ?? (isGet ? "Read" : "Destroy");
 	const token = answered.find(isPageToken);
-	const parameter = fieldsOf({ kind: "declared", declaration: request }).find(
-		isPageToken,
-	);
+	const sent = fieldsOf({ kind: "declared", declaration: request });
+	const parameter = sent.find(isPageToken);
 	const page =
 		effect === "Read" && parameter && token
 			? { parameter: parameter.name, field: token.name }
@@ -133,7 +155,7 @@ function resolveCommand(
 	}
 	const taken = new Set(TAKEN_ARGUMENTS);
 	const parameters = operation.parameters.flatMap(({ field, place }, index) => {
-		const source = shapeFields(request.shape)[index];
+		const source = sent[index];
 		if (page && source === parameter) return [];
 		const argument = resolveArgument(program, source, taken);
 		return [
@@ -148,11 +170,11 @@ function resolveCommand(
 		name,
 		doc: about.filter(Boolean).join("\n\n"),
 		operation,
-		effect,
-		permission:
-			permissionExtension &&
-			getExtensions(program, target).get(permissionExtension as `x-${string}`),
-		arguments: [...parameters, ...bodyArguments(program, body?.type, taken)],
+		permissions: resolvePermissions(program, target, permissionExtension),
+		arguments: [
+			...parameters,
+			...bodyArguments(program, body?.type, taken, http.verb === "patch"),
+		],
 		page,
 		items,
 		columns,
@@ -160,14 +182,25 @@ function resolveCommand(
 	};
 }
 
-/** A count that can be absent or isn't a number would hide a failure. */
+/** Like the `scope` of OAuth, one text can hold more of them, with spaces between. */
+function resolvePermissions(
+	program: Program,
+	target: TypeSpecOperation,
+	extension = "",
+): string[] {
+	const found = getExtensions(program, target).get(extension as `x-${string}`);
+	return typeof found === "string" ? found.split(/\s+/).filter(Boolean) : [];
+}
+
+/** A count that can be absent, or that is neither a number nor a list, would hide a failure. */
 function resolveFailures(program: Program, answers: Answer[]): string[] {
 	const counts = answers
 		.flatMap(({ body }) => fieldsOf(body))
 		.filter((field) => hasMark(field, "@failureCount"));
 	for (const { name, type, optional, source } of counts) {
 		const { kind } = resolveKind(program, type, source);
-		if (source && (optional || kind !== "Integer")) {
+		const isCount = kind === "Integer" || type.kind === "list";
+		if (source && (optional || !isCount)) {
 			reportDiagnostic(program, {
 				code: "invalid-failure-count",
 				format: { name },
@@ -183,11 +216,12 @@ function bodyArguments(
 	program: Program,
 	type: TypeRef | undefined,
 	taken: Set<string>,
+	isPatch: boolean,
 ): Argument[] {
 	if (!type) return [];
 	if (type.kind === "declared" && type.declaration.shape.kind === "struct") {
 		return type.declaration.shape.fields.map((field) => ({
-			...resolveArgument(program, field, taken),
+			...resolveArgument(program, field, taken, isPatch),
 			field: field.name,
 		}));
 	}
@@ -200,6 +234,7 @@ function resolveArgument(
 	program: Program,
 	field: Field,
 	taken: Set<string>,
+	isPatch = false,
 ): Argument {
 	const { source } = field;
 	const isNullable = field.type.kind === "option";
@@ -234,6 +269,28 @@ function resolveArgument(
 			isNullable && kind.kind !== "Json"
 				? claimName(`no-${plain}`, taken, "-value")
 				: undefined,
+		harmless: source && resolveHarmless(program, source, isPatch),
+	};
+}
+
+/** In a patch, a field that isn't there keeps the value it has, whatever its default is. */
+function resolveHarmless(
+	program: Program,
+	source: ModelProperty,
+	isPatch: boolean,
+): Argument["harmless"] {
+	const mark = findMark(source, "@harmlessWhen");
+	if (!mark) return undefined;
+	const { defaultValue, type } = source;
+	const values = mark.args.map(({ value }) =>
+		JSON.stringify(serializeValueAsJson(program, value as Value, type)),
+	);
+	const absent =
+		defaultValue &&
+		JSON.stringify(serializeValueAsJson(program, defaultValue, type));
+	return {
+		values,
+		isWhenAbsent: !isPatch && absent !== undefined && values.includes(absent),
 	};
 }
 
@@ -269,22 +326,12 @@ function resolveKind(
 			max: limit(program, getMaxLength, source),
 		};
 	}
-	if (!name || !/^[iuf]\d/.test(name)) return { kind: "Json" };
+	if (!name || !isNumber(type)) return { kind: "Json" };
 	return {
 		kind: name.startsWith("f") ? "Float" : "Integer",
 		min: limit(program, getMinValue, source),
 		max: limit(program, getMaxValue, source),
 	};
-}
-
-/** The Rust type of a plain value, whatever the contract calls it. */
-function baseName(type: TypeRef): string | undefined {
-	if (type.kind === "builtin") return type.name;
-	if (type.kind !== "declared") return undefined;
-	const { shape } = type.declaration;
-	if (shape.kind === "newtype") return shape.of;
-	if (shape.kind !== "enum") return undefined;
-	return shape.of === "string" ? "String" : "i64";
 }
 
 function isSecretText(program: Program, source: ModelProperty): boolean {
@@ -318,24 +365,8 @@ function limit(
 	}
 }
 
-function shapeFields(shape: Operation["request"]["shape"]): Field[] {
-	return shape.kind === "struct" ? shape.fields : [];
-}
-
-function fieldsOf(type: TypeRef | undefined): Field[] {
-	return type?.kind === "declared" ? shapeFields(type.declaration.shape) : [];
-}
-
 function docOf(type: TypeRef | undefined): string | undefined {
 	return type?.kind === "declared" ? type.declaration.doc : undefined;
-}
-
-function hasMark(field: Field, mark: string): boolean {
-	return Boolean(
-		field.source?.decorators.some(
-			({ definition }) => definition?.name === mark,
-		),
-	);
 }
 
 function isPageToken(field: Field): boolean {

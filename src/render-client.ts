@@ -35,6 +35,7 @@ impl http::Operation for ${request.name} {
 							`\n            http::Parameter {\n                field: ${renderLiteral(field)},\n                name: ${renderLiteral(name)},\n                place: http::Place::${place},\n            },`,
 					)
 					.join("")}${parameters.length > 0 ? "\n        " : ""}],
+        is_read: ${operation.effect === "Read"},
         body: ${body ? `Some((${renderLiteral(body.field)}, ${renderLiteral(body.contentType)}))` : "None"},
         answers: &[
 ${operation.answers.map(renderForm).join("")}        ],
