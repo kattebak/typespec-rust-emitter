@@ -31,7 +31,6 @@ The crate needs these libraries, and a TLS feature of `reqwest` if yours has the
 
 ```toml
 clap = { version = "4", features = ["wrap_help"] }
-jiff = { version = "1", default-features = false, features = ["std"] }
 reqwest = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

@@ -1,3 +1,4 @@
+use samples::example::runtime::date;
 use samples::example::types::{
     Animal, Cat, CatKind, Category, Color, OptionValue, PetCreate, PetCreateOnlyWarm, PetNested,
     PetNestedLevel, Priority, Rule, RuleV0, RuleV0Version, Size,
@@ -107,4 +108,23 @@ fn a_field_from_a_newer_server_is_no_error() {
         owner: None,
     };
     assert_eq!(serde_json::from_value::<Category>(json).unwrap(), category);
+}
+
+#[test]
+fn a_date_is_right_around_every_kind_of_leap_year() {
+    for (seconds, expected) in [
+        (0, Some("1970-01-01T00:00:00Z")),
+        (-1, Some("1969-12-31T23:59:59Z")),
+        (951_782_400, Some("2000-02-29T00:00:00Z")),
+        (1_709_251_199, Some("2024-02-29T23:59:59Z")),
+        (1_735_689_599, Some("2024-12-31T23:59:59Z")),
+        (4_107_542_400, Some("2100-03-01T00:00:00Z")),
+        (-62_135_596_800, Some("0001-01-01T00:00:00Z")),
+        (253_402_300_799, Some("9999-12-31T23:59:59Z")),
+        (253_402_300_800, None),
+        (i64::MIN, None),
+        (i64::MAX, None),
+    ] {
+        assert_eq!(date(seconds).as_deref(), expected, "{seconds}");
+    }
 }
