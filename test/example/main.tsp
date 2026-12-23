@@ -15,6 +15,9 @@ enum Color {
   Red: "red",
   Blue: "blue",
 
+  @encodedName("application/json", "gray")
+  Grey: "grey",
+
   @doc("Nobody looked yet.")
   Unknown: "unknown",
 }
@@ -27,6 +30,7 @@ enum Priority {
 union Size {
   "small",
   "large",
+  "\\bar",
   @doc("Longer than the scale.") tooLarge: "50+ cm",
 }
 
@@ -37,29 +41,13 @@ model Cat {
 
 model Dog {
   kind: "dog";
-  goodBoy: true;
+  goodBoy: boolean;
 }
 
 @doc("An animal, by `kind`.")
 union Animal {
   cat: Cat,
   dog: Dog,
-}
-
-@discriminator("shape")
-model Shape {
-  shape: string;
-  label?: string;
-}
-
-model Circle extends Shape {
-  shape: "circle";
-  radius: float32;
-}
-
-model Square extends Shape {
-  shape: "square";
-  side: float32;
 }
 
 model RuleV0 {
@@ -128,7 +116,6 @@ model Pet {
   labels: Labels;
   settings: Settings;
   option: Option;
-  shape: Shape;
   rule: Rule;
   extra?: unknown;
   document: Record<unknown>;
@@ -172,9 +159,13 @@ model Refused {
 interface Pets {
   @get list(@query color?: Color): Page<Pet>;
   @post create(@body pet: Pet): Pet | Refused;
-  @get @route("/{id}/photo") photo(@path id: PetId): {
-    @header contentType: "image/png";
-    @body photo: bytes;
+  @post @route("/{id}/name") rename(@path id: PetId, name: string | null): {
+    @header("X-Request-Id") requestId?: string;
+    @body pet: Pet;
+  };
+  @get @route("/{id}/story") story(@path id: PetId): {
+    @header contentType: "text/plain";
+    @body story: string;
   };
   #suppress "@typespec/http/metadata-ignored" "Covers a body that keeps its @path property"
   @put @route("/tag") tag(@body tag: Tag): void;

@@ -18,7 +18,7 @@ export const $lib = createTypeSpecLibrary({
 		"untagged-union": {
 			severity: "warning",
 			messages: {
-				default: paramMessage`No property tells the variants of "${"name"}" apart, so it becomes a serde_json::Value.`,
+				default: paramMessage`The variants of "${"name"}" don't differ in the value of exactly one shared property, so it becomes a serde_json::Value.`,
 			},
 		},
 	},

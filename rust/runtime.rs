@@ -40,7 +40,7 @@ macro_rules! string_enum {
         }
 
         impl $name {
-            pub fn as_str(&self) -> &str {
+            pub fn value(&self) -> &str {
                 match self {
                     $(Self::$variant => $value,)+
                     Self::Unknown(value) => value,
@@ -59,7 +59,7 @@ macro_rules! string_enum {
 
         impl ::std::fmt::Display for $name {
             fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                f.write_str(self.as_str())
+                f.write_str(self.value())
             }
         }
 
@@ -68,7 +68,7 @@ macro_rules! string_enum {
                 &self,
                 serializer: S,
             ) -> ::std::result::Result<S::Ok, S::Error> {
-                serializer.serialize_str(self.as_str())
+                serializer.serialize_str(self.value())
             }
         }
 
@@ -98,7 +98,7 @@ macro_rules! integer_enum {
         }
 
         impl $name {
-            pub fn as_i64(&self) -> i64 {
+            pub fn value(&self) -> i64 {
                 match self {
                     $(Self::$variant => $value,)+
                     Self::Unknown(value) => *value,
@@ -117,7 +117,7 @@ macro_rules! integer_enum {
 
         impl ::std::fmt::Display for $name {
             fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                ::std::fmt::Display::fmt(&self.as_i64(), f)
+                ::std::fmt::Display::fmt(&self.value(), f)
             }
         }
 
@@ -126,7 +126,7 @@ macro_rules! integer_enum {
                 &self,
                 serializer: S,
             ) -> ::std::result::Result<S::Ok, S::Error> {
-                serializer.serialize_i64(self.as_i64())
+                serializer.serialize_i64(self.value())
             }
         }
 
@@ -141,12 +141,12 @@ macro_rules! integer_enum {
 }
 
 /// A union whose variants differ in the value of one field. It keeps a variant it
-/// doesn't know as JSON.
+/// doesn't know as JSON, and doesn't write a variant that has the value of another.
 macro_rules! tagged_union {
     (
         $(#[$meta:meta])*
         pub enum $name:ident by $tag:literal {
-            $($(#[$doc:meta])* $($value:literal)|+ => $variant:ident($inner:ty),)+
+            $($(#[$doc:meta])* $($value:literal)|+ => $variant:ident($inner:ty, $field:ident),)+
         }
     ) => {
         $(#[$meta])*
@@ -163,7 +163,12 @@ macro_rules! tagged_union {
                 serializer: S,
             ) -> ::std::result::Result<S::Ok, S::Error> {
                 match self {
-                    $(Self::$variant(value) => ::serde::Serialize::serialize(value, serializer),)+
+                    $(Self::$variant(value) => match value.$field.value() {
+                        $($value)|+ => ::serde::Serialize::serialize(value, serializer),
+                        other => ::std::result::Result::Err(::serde::ser::Error::custom(
+                            ::std::format!("{} can't have {} {other}", stringify!($variant), $tag),
+                        )),
+                    },)+
                     Self::Unknown(value) => ::serde::Serialize::serialize(value, serializer),
                 }
             }
@@ -187,6 +192,15 @@ macro_rules! tagged_union {
             }
         }
     };
+}
+
+#[test]
+fn serde_json_reads_a_float_exactly() {
+    let float: f64 = serde_json::from_str("0.9999999999999999").unwrap();
+    assert!(
+        float < 1.0,
+        "enable the float_roundtrip feature of serde_json"
+    );
 }
 
 pub(super) use {integer_enum, newtype, string_enum, tagged_union};

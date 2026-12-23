@@ -48,12 +48,50 @@ test("two types with one Rust name are refused", async () => {
 });
 
 test("a type without a faithful Rust type is refused", async () => {
-	const { codes } = await resolve(`op read(): { price: decimal; };`);
-	assert.deepEqual(codes, ["@kattebak/typespec-rust-emitter/unsupported-type"]);
+	for (const type of [
+		"decimal",
+		"integer",
+		"numeric",
+		"float",
+		"true",
+		"9007199254740993",
+		"Kinds",
+		"Kinds | null",
+		"Base",
+	]) {
+		const { codes } = await resolve(`
+			@discriminated(#{ envelope: "none" }) union Kinds { a: { kind: "a" }, b: { kind: "b" } }
+			@discriminator("kind") model Base { kind: string; }
+			model Derived extends Base { kind: "derived"; }
+			op read(): { value: ${type}; };
+		`);
+		assert.deepEqual(
+			codes,
+			["@kattebak/typespec-rust-emitter/unsupported-type"],
+			type,
+		);
+	}
 });
 
-test("a union without a telling field becomes JSON with a warning", async () => {
-	for (const union of ["string | int32[]", "string | 5"]) {
+test("a body or a header that isn't JSON or text is refused", async () => {
+	for (const answer of [
+		`@header contentType: "image/png"; @body image: bytes;`,
+		`@header("Retry-After") retryAfter: int32; @body text: string;`,
+	]) {
+		const { codes } = await resolve(`op read(): { ${answer} };`);
+		assert.deepEqual(codes, [
+			"@kattebak/typespec-rust-emitter/unsupported-type",
+		]);
+	}
+});
+
+test("a union without one telling field becomes JSON with a warning", async () => {
+	for (const union of [
+		"string | int32[]",
+		"string | 5",
+		`{ kind: "a" } | { @encodedName("application/json", "type") kind: "b" }`,
+		`{ size: 1; kind: "a" } | { size: 2; kind: "b" }`,
+	]) {
 		const { codes } = await resolve(`op read(): { either: ${union}; };`);
 		assert.deepEqual(codes, ["@kattebak/typespec-rust-emitter/untagged-union"]);
 	}

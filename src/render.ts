@@ -1,12 +1,5 @@
 import { claimName, toFieldName, toPascalCase } from "./names.js";
-import type {
-	Declaration,
-	Field,
-	Literal,
-	Shape,
-	TypeRef,
-	Variant,
-} from "./types.js";
+import type { Declaration, Field, Literal, Shape, TypeRef } from "./types.js";
 
 /** The longest list of arguments rustfmt keeps on one line in an attribute. */
 const ATTRIBUTE_WIDTH = 70;
@@ -33,7 +26,7 @@ function renderDeclaration(declaration: Declaration): string {
 		case "enum":
 			return `${shape.of}_enum! {\n${renderDoc(doc, 1)}    pub enum ${name} {\n${renderMembers(shape)}    }\n}\n`;
 		case "union":
-			return `tagged_union! {\n${renderDoc(doc, 1)}    pub enum ${name} by ${renderLiteral(shape.tag)} {\n${renderVariants(shape.variants)}    }\n}\n`;
+			return `tagged_union! {\n${renderDoc(doc, 1)}    pub enum ${name} by ${renderLiteral(shape.tag)} {\n${renderVariants(shape)}    }\n}\n`;
 		case "struct":
 			return `${renderDoc(doc, 0)}#[derive(${DERIVES})]\npub struct ${name} {${renderFields(declaration, shape)}}\n`;
 	}
@@ -55,25 +48,47 @@ function renderMembers({ members }: Extract<Shape, { kind: "enum" }>): string {
 		.join("");
 }
 
-function renderVariants(variants: Variant[]): string {
+function renderVariants({
+	tag,
+	variants,
+}: Extract<Shape, { kind: "union" }>): string {
 	const taken = new Set(["Self", "Unknown"]);
 	return variants
 		.map(({ name, doc, tags, type }) => {
 			const variant = claimName(toPascalCase(name), taken, "Value");
 			const values = tags.map(renderLiteral).join(" | ");
-			return `${renderDoc(doc, 2)}        ${values} => ${variant}(${renderType(type)}),\n`;
+			return `${renderDoc(doc, 2)}        ${values} => ${variant}(${renderType(type)}, ${fieldOf(type, tag)}),\n`;
 		})
 		.join("");
+}
+
+/** The Rust name of the field that has this name in JSON. */
+function fieldOf(type: TypeRef, wireName: string): string {
+	if (type.kind !== "declared" || type.declaration.shape.kind !== "struct") {
+		throw new Error(`No struct has the field ${wireName}`);
+	}
+	const { fields } = type.declaration.shape;
+	const index = fields.findIndex(({ name }) => name === wireName);
+	return fieldNames(fields)[index];
+}
+
+function fieldNames(fields: Field[]): string[] {
+	const taken = new Set<string>();
+	return fields.map(({ name }) =>
+		claimName(toFieldName(name), taken, "_value"),
+	);
 }
 
 function renderFields(
 	owner: Declaration,
 	{ fields, additional }: Extract<Shape, { kind: "struct" }>,
 ): string {
-	const taken = new Set<string>();
-	const lines = fields.map((field) => renderField(owner, field, taken));
+	const names = fieldNames(fields);
+	const lines = fields.map((field, index) =>
+		renderField(owner, field, names[index]),
+	);
 	if (additional) {
-		const name = claimName("additional_properties", taken, "_value");
+		const name = claimName("additional_properties", new Set(names), "_value");
 		lines.push(
 			`    #[serde(flatten)]\n    pub ${name}: ${renderType({ kind: "map", of: additional })},\n`,
 		);
@@ -84,9 +99,8 @@ function renderFields(
 function renderField(
 	owner: Declaration,
 	{ name, doc, type, optional }: Field,
-	taken: Set<string>,
+	field: string,
 ): string {
-	const field = claimName(toFieldName(name), taken, "_value");
 	const attributes: string[] = [];
 	if (field.replace("r#", "") !== name) {
 		attributes.push(`rename = ${renderLiteral(name)}`);
@@ -96,6 +110,9 @@ function renderField(
 		if (canBeNull(type)) {
 			attributes.push('deserialize_with = "super::runtime::present"');
 		}
+	} else if (type.kind === "option") {
+		// Without this, serde reads an absent field as `null`.
+		attributes.push('deserialize_with = "Deserialize::deserialize"');
 	}
 	const rust = renderType(type, owner);
 	return `${renderDoc(doc, 1)}${renderAttribute(attributes)}    pub ${field}: ${optional ? `Option<${rust}>` : rust},\n`;
@@ -161,9 +178,13 @@ function renderDoc(doc: string | undefined, depth: number): string {
 		.join("");
 }
 
-function renderLiteral(value: Literal): string {
-	return JSON.stringify(value)
-		.replace(/\\b/g, "\\u{8}")
-		.replace(/\\f/g, "\\u{c}")
-		.replace(/\\u([0-9a-f]{4})/g, "\\u{$1}");
+export function renderLiteral(value: Literal): string {
+	if (typeof value === "number") return String(value);
+	const characters = [...value].map((character) => {
+		if (character === '"' || character === "\\") return `\\${character}`;
+		return /\p{C}/u.test(character)
+			? `\\u{${character.codePointAt(0)?.toString(16)}}`
+			: character;
+	});
+	return `"${characters.join("")}"`;
 }

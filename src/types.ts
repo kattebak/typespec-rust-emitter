@@ -1,7 +1,6 @@
 import {
-	type Enum,
+	type EnumMember,
 	getDiscriminatedUnion,
-	getDiscriminatedUnionFromInheritance,
 	getDiscriminator,
 	getDoc,
 	getEncode,
@@ -24,6 +23,8 @@ import {
 	createMetadataInfo,
 	getAllHttpServices,
 	getVisibilitySuffix,
+	type HttpOperationResponse,
+	type HttpOperationResponseContent,
 	type HttpPayloadBody,
 	type MetadataInfo,
 	resolveRequestVisibility,
@@ -46,7 +47,7 @@ export interface Field {
 	optional: boolean;
 }
 
-export type Literal = string | number | boolean;
+export type Literal = string | number;
 
 export interface Member {
 	name: string;
@@ -96,15 +97,12 @@ const SCALARS: Record<string, string> = {
 	boolean: "bool",
 	bytes: "String",
 	duration: "String",
-	float: "f64",
 	float32: "f32",
 	float64: "f64",
 	int8: "i8",
 	int16: "i16",
 	int32: "i32",
 	int64: "i64",
-	integer: "i64",
-	numeric: "f64",
 	offsetDateTime: "String",
 	plainDate: "String",
 	plainTime: "String",
@@ -121,6 +119,10 @@ const SCALARS: Record<string, string> = {
 const JSON_VALUE: TypeRef = { kind: "builtin", name: "serde_json::Value" };
 const STRING: TypeRef = { kind: "builtin", name: "String" };
 
+function isJson({ contentTypes }: HttpPayloadBody): boolean {
+	return contentTypes.every((type) => /[/+]json\b/.test(type));
+}
+
 /** Every type the HTTP operations of the program send or answer, by Rust name. */
 export function resolveTypes(program: Program): Declaration[] {
 	const resolver = new TypeResolver(program);
@@ -133,8 +135,10 @@ export function resolveTypes(program: Program): Declaration[] {
 				resolver.property(param, visibility, { owner, member: param.name });
 			}
 			resolver.body(parameters.body, visibility, { owner, member: "Body" });
-			for (const { body } of responses.flatMap((answer) => answer.responses)) {
-				resolver.body(body, Visibility.Read, { owner, member: "Response" });
+			for (const response of responses) {
+				for (const content of response.responses) {
+					resolver.answer(response, content, owner);
+				}
 			}
 		}
 	}
@@ -158,15 +162,58 @@ export class TypeResolver {
 		});
 	}
 
-	/** The type of a JSON body, or undefined when the body isn't JSON. */
+	/** An answer that is more than JSON gets a struct of its headers and its body. */
+	answer(
+		{ type, statusCodes }: HttpOperationResponse,
+		{ body, headers = {} }: HttpOperationResponseContent,
+		owner: string,
+	): void {
+		const place = { owner, member: "Response" };
+		const payload = body && this.body(body, Visibility.Read, place);
+		const isText = body !== undefined && !isJson(body);
+		if (!isText && Object.keys(headers).length === 0) return;
+
+		const status = typeof statusCodes === "object" ? "Range" : statusCodes;
+		const member = `Response${status === "*" ? "Default" : status}`;
+		// The answer isn't the payload, which can have the same TypeSpec type.
+		const answer = { ...type, name: "" } as Type;
+		this.#declare(answer, Visibility.Read, { owner, member }, (declared) => ({
+			kind: "struct",
+			fields: [
+				...Object.entries(headers).map(([name, header]) =>
+					this.#header(name, header, declared),
+				),
+				...(payload ? [{ name: "body", type: payload, optional: false }] : []),
+			],
+		}));
+	}
+
+	#header(name: string, header: ModelProperty, owner: Declared): Field {
+		if (!this.#isText(header.type)) {
+			this.#unsupported(header, `The header ${name}, which isn't a string,`);
+		}
+		return {
+			name,
+			doc: getDoc(this.#program, header),
+			type: this.property(header, Visibility.Read, { owner, member: name }),
+			optional: header.optional,
+		};
+	}
+
 	body(
 		body: HttpPayloadBody | undefined,
 		visibility: Visibility,
 		place: Place,
 	): TypeRef | undefined {
-		if (body?.bodyKind !== "single") return undefined;
-		if (!body.contentTypes.some((type) => /[/+]json\b/.test(type))) {
-			return undefined;
+		if (!body) return undefined;
+		const isText =
+			body.contentTypes.every((type) => type.startsWith("text/")) &&
+			this.#isText(body.type);
+		if (body.bodyKind !== "single" || !(isJson(body) || isText)) {
+			return this.#unsupported(
+				body.type,
+				`A body of ${body.contentTypes.join(" or ")}`,
+			);
 		}
 		// An explicit body holds its @path or @header properties too, like an item.
 		const annotated = body.isExplicit && body.containsMetadataAnnotations;
@@ -191,16 +238,13 @@ export class TypeResolver {
 			case "Scalar":
 				return this.#scalar(type, place);
 			case "Enum":
-				return this.#enum(type, place);
+				return this.#literals([{ type }], type, place);
 			case "EnumMember":
-				return this.#enum(type.enum, place);
 			case "String":
 			case "Number":
-				// The compiler shares one type between equal literals, and each place
-				// that holds one names its own.
-				return this.#literals([{ type }], { ...type }, place);
-			case "Boolean":
-				return { kind: "builtin", name: "bool" };
+				// The compiler shares one type between equal values, and each place that
+				// holds one names its own.
+				return this.#literals([{ type }], { ...type, name: "" } as Type, place);
 			case "Intrinsic":
 				if (type.name === "unknown") return JSON_VALUE;
 				if (type.name === "null") return { kind: "builtin", name: "()" };
@@ -261,17 +305,13 @@ export class TypeResolver {
 		return shape.kind === "newtype" ? shape.of : undefined;
 	}
 
-	#enum(type: Enum, place: Place): TypeRef {
-		return this.#literals([{ type }], type, place);
-	}
-
 	/** An open enum: the values the contract names, and room for any other one. */
 	#literals(variants: FlatVariant[], type: Type, place: Place): TypeRef {
 		const members = variants.flatMap((variant) => this.#members(variant));
 		const values = new Map(members.map((member) => [member.value, member]));
 		if (values.size === 0) return STRING;
 		const isText = members.every(({ value }) => typeof value === "string");
-		if (!isText && !members.every(({ value }) => Number.isInteger(value))) {
+		if (!isText && !members.every(({ value }) => Number.isSafeInteger(value))) {
 			return this.#unsupported(type);
 		}
 		return this.#declare(type, Visibility.Read, place, () => ({
@@ -287,19 +327,18 @@ export class TypeResolver {
 				return [...type.members.values()].map((member) => ({
 					name: member.name,
 					doc: getDoc(this.#program, member),
-					value: member.value ?? member.name,
+					value: this.#wireValue(member),
 				}));
 			case "EnumMember":
 				return [
 					{
 						name: name ?? type.name,
 						doc: doc ?? getDoc(this.#program, type),
-						value: type.value ?? type.name,
+						value: this.#wireValue(type),
 					},
 				];
 			case "String":
 			case "Number":
-			case "Boolean":
 				return [{ name: name ?? String(type.value), doc, value: type.value }];
 			default:
 				return [];
@@ -314,6 +353,9 @@ export class TypeResolver {
 	}
 
 	#flatten(union: Union): FlatVariant[] {
+		if (getDiscriminatedUnion(this.#program, union)[0]) {
+			this.#unsupported(union, `@discriminated ${getTypeName(union)}`);
+		}
 		return [...union.variants.values()].flatMap((variant: UnionVariant) => {
 			if (variant.type.kind === "Union") return this.#flatten(variant.type);
 			return {
@@ -334,20 +376,10 @@ export class TypeResolver {
 		if (others.length === 0 && !union.name) {
 			return this.reference(first.type, visibility, place);
 		}
-		if (first.type.kind === "EnumMember") {
-			const owner = first.type.enum;
-			const isSubset = others.every(
-				({ type }) => type.kind === "EnumMember" && type.enum === owner,
-			);
-			if (isSubset && !union.name) return this.#enum(owner, place);
-		}
 		const isText = variants.every(({ type }) => this.#isText(type));
 		if (isText || variants.every(({ type }) => this.#isInteger(type))) {
 			return this.#literals(variants, union, place);
 		}
-		const envelope = getDiscriminatedUnion(this.#program, union)[0]?.options
-			.envelope;
-		if (envelope === "object") return this.#unsupported(union);
 		const tagged = this.#tag(variants, visibility);
 		if (tagged) {
 			return this.#declare(union, visibility, place, (declared, form) => ({
@@ -385,7 +417,7 @@ export class TypeResolver {
 		const members = this.#members({ type });
 		return (
 			members.length > 0 &&
-			members.every(({ value }) => Number.isInteger(value))
+			members.every(({ value }) => Number.isSafeInteger(value))
 		);
 	}
 
@@ -395,7 +427,7 @@ export class TypeResolver {
 			: scalar.name === "string";
 	}
 
-	/** The first property whose literal values differ between all the variants. */
+	/** The one field that every variant has, with other literal values in each. */
 	#tag(
 		variants: FlatVariant[],
 		visibility: Visibility,
@@ -405,21 +437,21 @@ export class TypeResolver {
 				? this.#properties(type, visibility)
 				: [],
 		);
-		for (const { name } of models[0]) {
+		const tags = models[0].flatMap((property) => {
+			const tag = this.#wireName(property);
 			const values = models.map((properties) => {
-				const found = properties.find((property) => property.name === name);
+				const found = properties.find((own) => this.#wireName(own) === tag);
 				return found && !this.#metadata.isOptional(found, visibility)
 					? this.#tagValues(found.type)
 					: [];
 			});
 			const flat = values.flat();
 			const isDistinct = new Set(flat).size === flat.length;
-			if (isDistinct && values.every((own) => own.length > 0)) {
-				const property = models[0].find((candidate) => candidate.name === name);
-				return { tag: this.#wireName(property as ModelProperty), values };
-			}
-		}
-		return undefined;
+			const isShared = values.every((own) => own.length > 0);
+			return isDistinct && isShared ? [{ tag, values }] : [];
+		});
+		// With two such fields, a newer variant may have only one of them.
+		return tags.length === 1 ? tags[0] : undefined;
 	}
 
 	#tagValues(type: Type): Literal[] {
@@ -446,25 +478,11 @@ export class TypeResolver {
 				of: this.reference(model.indexer.value, visibility, place),
 			};
 		}
-		const discriminator = getDiscriminator(this.#program, model);
-		if (discriminator && model.derivedModels.length > 0) {
-			const [{ variants }] = getDiscriminatedUnionFromInheritance(
-				this.#program,
-				model,
-				discriminator,
-			);
-			return this.#declare(model, visibility, place, (declared, form) => ({
-				kind: "union",
-				tag: discriminator.propertyName,
-				variants: [...variants].map(([value, variant]) => ({
-					name: variant.name,
-					tags: [value],
-					type: this.reference(variant, form, {
-						owner: declared,
-						member: variant.name,
-					}),
-				})),
-			}));
+		if (
+			getDiscriminator(this.#program, model) &&
+			model.derivedModels.length > 0
+		) {
+			return this.#unsupported(model, `@discriminator ${getTypeName(model)}`);
 		}
 		return this.#declare(model, visibility, place, (declared, form) =>
 			this.#struct(model, form, declared),
@@ -514,7 +532,12 @@ export class TypeResolver {
 		];
 	}
 
-	#wireName(property: ModelProperty): string {
+	#wireValue(member: EnumMember): Literal {
+		const name = this.#wireName(member);
+		return name === member.name ? (member.value ?? name) : name;
+	}
+
+	#wireName(property: ModelProperty | EnumMember): string {
 		return resolveEncodedName(this.#program, property, "application/json");
 	}
 
@@ -576,10 +599,10 @@ export class TypeResolver {
 		].join(" ");
 	}
 
-	#unsupported(type: Type): TypeRef {
+	#unsupported(type: Type, what = getTypeName(type)): TypeRef {
 		reportDiagnostic(this.#program, {
 			code: "unsupported-type",
-			format: { type: getTypeName(type) },
+			format: { type: what },
 			target: type,
 		});
 		return JSON_VALUE;

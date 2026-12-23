@@ -35,8 +35,10 @@ use api::types::{Label, LabelColor};
 
 ```toml
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 ```
+
+Without `float_roundtrip`, `serde_json` can change the last digit of a number. `runtime.rs` has a test that fails when the feature is missing, so `cargo test` in your crate tells you.
 
 ## What becomes what
 
@@ -48,23 +50,32 @@ serde_json = "1"
 | `enum Color`, `"red" \| "blue"`               | `enum Color { Red, Blue, Unknown(String) }`. An enum of whole numbers has `Unknown(i64)`              |
 | `kind: "cat"`                                 | An enum with one known value, named after the field: `CatKind::Cat`                                   |
 | A union of models that differ in one field    | `enum Animal { Cat(Box<Cat>), Dog(Box<Dog>), Unknown(serde_json::Value) }`                            |
-| `@discriminator` on a model others extend     | The same kind of enum, with a variant for each of those models                                        |
 | `name?: string`                               | `Option<String>`                                                                                      |
-| `name: string \| null`                        | `Option<String>`                                                                                      |
+| `name: string \| null`                        | `Option<String>`, and JSON without the field is an error                                              |
 | `name?: string \| null`                       | `Option<Option<String>>`: `None` is absent, `Some(None)` is `null`                                    |
 | `Record<int32>`, `int32[]`                    | `BTreeMap<String, i32>`, `Vec<i32>`                                                                   |
 | `...Record<int32>` in a model                 | A field `additional_properties`                                                                       |
 | `utcDateTime`, `plainDate`, `duration`, `url` | `String`, as the server wrote it                                                                      |
 | `unknown`                                     | `serde_json::Value`                                                                                   |
+| An answer with headers or a text body         | `struct ReadFeedResponse200`, with a field for each header and a `body`                               |
 
 A type without a name of its own is named after the field or the operation that uses it. If the contract itself has a value called `Unknown`, that variant is called `UnknownValue`.
 
-A field the contract doesn't have is skipped. A known kind with a missing field is an error, as it is for any struct.
+A field the contract doesn't have is skipped. A known kind with a missing field is an error, as it is for any struct. So is writing a variant whose `kind` belongs to another variant.
 
 ## Diagnostics
 
-| Code                  | Severity | Cause                                                                                                                                  |
-| --------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `duplicate-type-name` | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                                                            |
-| `unsupported-type`    | error    | There is no Rust type that keeps every value, for example for `decimal`, a tuple, or a `@discriminated` union that wraps its variants. |
-| `untagged-union`      | warning  | No field tells the variants of a union apart, so the type is `serde_json::Value`.                                                      |
+| Code                  | Severity | Cause                                                                                          |
+| --------------------- | -------- | ---------------------------------------------------------------------------------------------- |
+| `duplicate-type-name` | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                    |
+| `unsupported-type`    | error    | The emitter can't write a type that is right for every value. See below.                       |
+| `untagged-union`      | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`. |
+
+These are `unsupported-type`:
+
+- Numbers without a size: `decimal`, `numeric`, `integer` and `float`. Use `int32`, `int64` or `float64`.
+- `true` or `false` as a type, and a whole number too large for JavaScript to hold exactly.
+- `@discriminated` unions, and `@discriminator` on a model that others extend. A plain union of models works.
+- A body that is neither JSON nor text, such as an image or a form.
+- A header of an answer that isn't a string.
+- Tuples.
