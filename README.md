@@ -35,12 +35,12 @@ use api::types::{Label, LabelColor};
 
 ```toml
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision", "float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 ```
 
-Both features keep numbers exact: `float_roundtrip` those the contract types, `arbitrary_precision` those it doesn't, such as in a `Record<unknown>`. `runtime.rs` has a test that fails when one is missing, so `cargo test` in your crate tells you.
+Without `float_roundtrip`, `serde_json` can change the last digit of a number. `runtime.rs` has a test that fails when the feature is missing, so `cargo test` in your crate tells you.
 
-A feature counts for your whole program. With `arbitrary_precision`, serde can't read a decimal number through `#[serde(flatten)]`, `#[serde(untagged)]` or `#[serde(tag = "...")]`. It gives an error, not another number. The written types use none of the three.
+A number the contract doesn't type, such as in a `Record<unknown>`, is read as a whole number of 64 bits or else as an `f64`. That holds every number a JavaScript server can send.
 
 ## What becomes what
 

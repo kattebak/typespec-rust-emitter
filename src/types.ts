@@ -487,7 +487,6 @@ export class TypeResolver {
 				of: this.reference(model.indexer.value, visibility, place),
 			};
 		}
-		// serde would buffer these fields, and then it can't read a decimal number.
 		if (this.#hasIndexer(model)) {
 			return this.#unsupported(
 				model,

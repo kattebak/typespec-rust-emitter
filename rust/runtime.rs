@@ -195,16 +195,9 @@ macro_rules! tagged_union {
 }
 
 #[test]
-fn serde_json_keeps_every_digit() {
+fn serde_json_reads_a_float_exactly() {
     let float: f64 = serde_json::from_str("0.9999999999999999").unwrap();
     assert!(float < 1.0, "enable float_roundtrip of serde_json");
-    let digits = "18446744073709551617";
-    let value: serde_json::Value = serde_json::from_str(digits).unwrap();
-    assert_eq!(
-        value.to_string(),
-        digits,
-        "enable arbitrary_precision of serde_json"
-    );
 }
 
 pub(super) use {integer_enum, newtype, string_enum, tagged_union};

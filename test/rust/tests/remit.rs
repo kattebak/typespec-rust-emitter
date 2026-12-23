@@ -78,14 +78,3 @@ fn a_number_keeps_its_last_digit() {
     let passed: ClassificationTestPassed = serde_json::from_str(json).unwrap();
     assert_eq!(passed.confidence.to_bits(), 0x3fef_ffff_ffff_ffff);
 }
-
-#[test]
-fn a_number_without_a_type_keeps_its_digits() {
-    let folder = r#"{"revision":18446744073709551617,"state":"Moved"}"#;
-    let read: LabelFolder = serde_json::from_str(folder).unwrap();
-    assert_eq!(serde_json::to_string(&read).unwrap(), folder);
-
-    let config = r#"{"document":{"share":0.10000000000000000001,"size":18446744073709551617}}"#;
-    let read: ImportConfigInput = serde_json::from_str(config).unwrap();
-    assert_eq!(serde_json::to_string(&read).unwrap(), config);
-}
