@@ -147,6 +147,12 @@ model Fed {
   @failureCount missed: int32;
 }
 
+model Queued {
+  @statusCode status: 202;
+  @failureCount late: int32;
+  missed: int32;
+}
+
 @error
 model Refused {
   @statusCode status: 409;
@@ -176,7 +182,7 @@ interface Pets {
   @put @route("/tag") tag(@body tag: Tag): void;
   @post
   @route("/feed")
-  feed(): Fed;
+  feed(): Fed | Queued;
   @post
   @route("/wake")
   wake(): OkResponse;

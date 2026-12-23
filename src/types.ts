@@ -176,9 +176,7 @@ export class TypeResolver {
 		if (body?.property?.optional) {
 			this.#unsupported(body.property, "An answer that can lack its body");
 		}
-		const contentTypes = (body?.contentTypes ?? []).map((type) =>
-			type.split(";")[0].trim(),
-		);
+		const { contentTypes = [] } = body ?? {};
 		if (!isText && Object.keys(headers).length === 0) {
 			return { type: payload, body: payload, contentTypes };
 		}

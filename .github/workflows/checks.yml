@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: extractions/setup-just@v4
         with:
@@ -45,8 +47,16 @@ jobs:
       - run: just generate
       - run: just rust
       - run: just pack
-      - run: just installs build/package/*.tgz
+      - run: just installs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: build/package/*.tgz
+          if-no-files-found: error
+          overwrite: true
 
+  # The only job with a token that can write, so it runs `gh` and no code of this repository
+  # or of a package.
   release:
     if: github.event_name == 'push'
     needs: check
@@ -55,18 +65,27 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: extractions/setup-just@v4
+      - uses: actions/download-artifact@v8
         with:
-          just-version: 1.59.0
+          name: package
+          path: package
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
-      - run: just install
-      - run: just release
+      # `check` installed this very file, and it is published last, so a published file is a
+      # checked one. A run that breaks off leaves a draft, and a rerun makes its own.
+      - name: Put the version on a release, unless it has one
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          file=$(basename package/*.tgz)
+          version=${file#kattebak-typespec-rust-emitter-}
+          version=v${version%.tgz}
+          published=$(gh api --paginate "repos/{owner}/{repo}/releases" --jq ".[] | select(.tag_name == \"$version\" and (.draft | not)) | .html_url")
+          if [ -n "$published" ]; then
+            echo "$version is released already: $published"
+            exit
+          fi
+          release=$(gh api "repos/{owner}/{repo}/releases" -f tag_name="$version" -f target_commitish="$GITHUB_SHA" -F draft=true -F generate_release_notes=true --jq .id)
+          digest=$(gh api --method POST "https://uploads.github.com/repos/$GH_REPO/releases/$release/assets?name=$file" -H "Content-Type: application/gzip" --input "package/$file" --jq .digest)
+          echo "${digest#sha256:}  package/$file" | sha256sum --check
+          gh api --method PATCH "repos/{owner}/{repo}/releases/$release" -F draft=false --jq .html_url
