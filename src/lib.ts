@@ -44,9 +44,9 @@ export const $lib = createTypeSpecLibrary({
 		"misplaced-mark": {
 			severity: "error",
 			messages: {
-				"@harmlessWhen": paramMessage`"${"name"}" has a @harmlessWhen, but ${"operation"} has it inside another value. Only a parameter or a field of the body itself can have one.`,
-				"@failureCount": paramMessage`"${"name"}" has a @failureCount, but ${"operation"} answers it inside another value. Only the body of an answer or a field of the body itself can have one.`,
-				"@unixTime": paramMessage`"${"name"}" has a @unixTime, but ${"operation"} answers it in a union that nothing tells apart, so a person would see the number.`,
+				"@harmlessWhen": paramMessage`"${"name"}" has a @harmlessWhen, but the command of ${"operation"} can't find it there. Only a parameter or a field of the body itself can have one.`,
+				"@failureCount": paramMessage`"${"name"}" has a @failureCount, but the command of ${"operation"} can't find it there. Only the body of an answer or a field of the body itself can have one.`,
+				"@unixTime": paramMessage`"${"name"}" has a @unixTime, but the command of ${"operation"} can't find it there, so a person wouldn't see a date. It can't be in a union that nothing tells apart.`,
 			},
 		},
 		"invalid-unix-time": {

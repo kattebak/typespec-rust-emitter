@@ -659,6 +659,26 @@ fn a_whole_answer_can_be_a_list_of_what_failed_or_a_time() {
 }
 
 #[test]
+fn a_refusal_shows_a_date_and_its_json_the_number() {
+    let answer = (
+        "409 Conflict",
+        r#"{"message":"Al rests","details":{"until":1766484000}}"#,
+    );
+    let server = Server::new(&[answer, answer]);
+    let sentence = "Al rests\n  until: 2025-12-23T10:00:00Z\n";
+    for (mode, stdout) in [
+        (&[][..], String::new()),
+        (&["--json"], format!("{}\n", answer.1)),
+    ] {
+        let groom = [&["pets", "groom"], mode].concat();
+        let outcome = run(EXAMPLE, &server.address, &groom, "");
+        assert_eq!((outcome.code, outcome.stdout), (1, stdout));
+        assert_eq!(outcome.stderr, sentence);
+    }
+    server.requests();
+}
+
+#[test]
 fn a_page_with_failures_is_the_last_and_shows_them() {
     let server = Server::new(&[
         ("200 OK", r#"{"items":["1"],"unread":[],"next":"2"}"#),

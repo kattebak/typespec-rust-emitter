@@ -196,6 +196,15 @@ model Checkup {
 
 scalar Stamp extends int64;
 
+@error
+model Resting {
+  @statusCode status: 409;
+  message: string;
+  details: {
+    @unixTime("seconds") until: int64;
+  };
+}
+
 model Travelled {
   moved: string[];
   @failureCount left: string[];
@@ -255,9 +264,11 @@ interface Pets {
   groom(
     @query @harmlessWhen(0) force?: float64 = 0,
     @query @harmlessWhen(9007199254740993) budget?: int64 = 9007199254740993,
-  ): {
-    @body @failureCount scared: string[];
-  };
+  ):
+    | {
+        @body @failureCount scared: string[];
+      }
+    | Resting;
   @post
   @route("/feed")
   feed(): Fed | Queued;

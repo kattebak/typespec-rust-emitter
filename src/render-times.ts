@@ -8,8 +8,8 @@ import type { Declaration, TypeRef } from "./types.js";
  * types with times are in a module of their own, because a type can hold itself.
  */
 export function renderTimes({ answers }: Operation): string {
-	const forms = answers.flatMap(({ body, range, isRefusal }) =>
-		body && !isRefusal && holdsTime(body)
+	const forms = answers.flatMap(({ body, range }) =>
+		body && holdsTime(body)
 			? [`((${range.start}, ${range.end}), ${renderPlace(body)})`]
 			: [],
 	);
@@ -18,8 +18,8 @@ export function renderTimes({ answers }: Operation): string {
 
 export function renderTimesModule(operations: Operation[]): string {
 	const found = new Set<Declaration>();
-	for (const { body, isRefusal } of operations.flatMap((own) => own.answers)) {
-		if (body && !isRefusal) collect(body, found);
+	for (const { body } of operations.flatMap((own) => own.answers)) {
+		if (body) collect(body, found);
 	}
 	const statics = [...found]
 		.sort((a, b) => (a.name < b.name ? -1 : 1))

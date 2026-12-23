@@ -21,8 +21,9 @@ import {
 } from "@typespec/compiler";
 import { getExtensions } from "@typespec/openapi";
 import { reportDiagnostic, stateKeys } from "./lib.js";
+import { checkMarks } from "./marks.js";
 import { claimName, toKebabCase, toSentence } from "./names.js";
-import { type Answer, type Operation, reportMisplaced } from "./operations.js";
+import type { Answer, Contract, Operation } from "./operations.js";
 import {
 	baseName,
 	type Field,
@@ -64,6 +65,8 @@ export interface Argument {
 	clearedBy?: string;
 	/** The values, as JSON, with which the operation erases or sends nothing. */
 	harmless?: { values: string[]; isWhenAbsent: boolean };
+	/** The property of the contract. */
+	source?: ModelProperty;
 }
 
 export interface Command {
@@ -85,7 +88,12 @@ export interface Command {
 	 * What counts or lists what the server didn't do, each with the statuses of its answer.
 	 * It is a field of the body, or the whole body.
 	 */
-	failures: { range: Answer["range"]; name: string; isBody: boolean }[];
+	failures: {
+		range: Answer["range"];
+		name: string;
+		isBody: boolean;
+		source?: ModelProperty;
+	}[];
 }
 
 /** Arguments the runtime adds to commands itself. */
@@ -94,10 +102,10 @@ const TAKEN_ARGUMENTS = ["help", "input", "json", "version", "yes"];
 /** Every operation is a command, except where the contract gives a reason why not. */
 export function resolveCommands(
 	program: Program,
-	all: Operation[],
+	contract: Contract,
 	permissionExtension?: string,
 ): Command[] {
-	const operations = all.filter(
+	const operations = contract.operations.filter(
 		({ http: { operation } }) =>
 			getNotToolReason(program, operation) === undefined &&
 			!isNotCommand(program, operation),
@@ -106,6 +114,7 @@ export function resolveCommands(
 	const commands = operations.map((operation, index) =>
 		resolveCommand(program, operation, names[index], permissionExtension),
 	);
+	checkMarks(program, contract, commands);
 	return commands.sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
@@ -117,9 +126,13 @@ function isNotCommand(
 	const owner =
 		(target.kind === "Operation" ? target.interface : undefined) ??
 		target.namespace;
+	const marks = program.stateMap(stateKeys.notCommand);
+	// An interface has the operations of those it extends, so it has their mark too.
+	const isMarked = (own: typeof target): boolean =>
+		marks.has(own) ||
+		(own.kind === "Interface" && own.sourceInterfaces.some(isMarked));
 	return (
-		program.stateMap(stateKeys.notCommand).has(target) ||
-		(owner !== undefined && isNotCommand(program, owner))
+		isMarked(target) || (owner !== undefined && isNotCommand(program, owner))
 	);
 }
 
@@ -132,13 +145,6 @@ function resolveCommand(
 	const { http, effect, request, body } = operation;
 	const target = http.operation;
 	const answers = operation.answers.filter(({ isRefusal }) => !isRefusal);
-	const lost = answers.map(({ misplaced }) => misplaced);
-	for (const [mark, names] of [
-		["@failureCount", lost.flatMap(({ failureCount }) => failureCount)],
-		["@unixTime", lost.flatMap(({ unixTime }) => unixTime)],
-	] as const) {
-		reportMisplaced(program, mark, target, names);
-	}
 	const answer = answers[0]?.body;
 	const answered = fieldsOf(answer);
 	const token = answered.find(isPageToken);
@@ -211,14 +217,17 @@ function resolveFailures(
 	program: Program,
 	answers: Answer[],
 ): Command["failures"] {
-	return answers.flatMap(({ body, range, failures }) => {
+	return answers.flatMap(({ body, range, source: { responses } }) => {
 		const counts = fieldsOf(body)
 			.filter((field) => hasMark(field, "@failureCount"))
 			.map((field) => ({ ...field, isBody: false }));
-		if (body && failures) {
-			const { name, optional } = failures;
+		const whole = responses
+			.flatMap((response) => response.body?.property ?? [])
+			.find((property) => findMark(property, "@failureCount"));
+		if (body && whole) {
+			const { name, optional } = whole;
 			counts.push({
-				...{ name, type: body, optional, source: failures },
+				...{ name, type: body, optional, source: whole },
 				isBody: true,
 			});
 		}
@@ -233,7 +242,12 @@ function resolveFailures(
 				});
 			}
 		}
-		return counts.map(({ name, isBody }) => ({ range, name, isBody }));
+		return counts.map(({ name, isBody, source }) => ({
+			range,
+			name,
+			isBody,
+			source,
+		}));
 	});
 }
 
@@ -296,6 +310,7 @@ function resolveArgument(
 				? claimName(`no-${plain}`, taken, "-value")
 				: undefined,
 		harmless: source && resolveHarmless(program, source, isPatch),
+		source,
 	};
 }
 

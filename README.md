@@ -78,7 +78,7 @@ async fn main() -> ExitCode {
 
 **Output.** An answer prints as `name: value` lines, and a list with `@commandColumns` as a table. A list with a `@continuationToken` prints every page, as it comes in, when the operation only reads. Any other operation is sent once, and takes the token as an argument. Control characters show as their code, such as `\u{1b}`.
 
-**Times.** Where the contract has a time as a number, a person sees a date in UTC, such as `2026-12-23T09:17:52Z`. `@encode("unixTimestamp", int64)` says that a number is one, and so does `@unixTime`. `--json` keeps the number.
+**Times.** Where the contract has a time as a number, a person sees a date in UTC, such as `2026-12-23T09:17:52Z`. `@encode("unixTimestamp", int64)` says that a number is one, and so does `@unixTime`. The details of a refusal have dates too. `--json` keeps the number.
 
 `--json` prints the text the server sent, unchanged. Each page is an answer of its own. The types still read it, so the exit code is the same with and without `--json`.
 
@@ -122,7 +122,7 @@ op listMailboxes(): MailboxList;
 | `@harmlessWhen(value, ...)`          | On a parameter or a field of the body: the values with which the operation erases or sends nothing. See above. With this mark an operation counts as `Destroy`, whatever its `@toolEffect` is.                                      |
 | `@unixTime("milliseconds", "never")` | On a number, or a scalar that is one: it is a time since 1970, in `"seconds"` or `"milliseconds"`. The second value is optional. It is the word for 0, where that isn't a time.                                                     |
 | `@failureCount`                      | On the body of an answer, or a field of it, that counts or lists what the server didn't do. The command prints the answer, and ends with 1 unless that is 0 or empty. It has to be a whole number or a list, and can't be optional. |
-| `@notCommand("reason")`              | Leaves the operation out of the commands, or every operation of an interface or a namespace. The client keeps it, and so do other generators.                                                                                       |
+| `@notCommand("reason")`              | Leaves the operation out of the commands, or every operation of an interface or a namespace. An interface that extends one with the mark has it too. The client keeps it, and so do other generators.                               |
 | `@notTool("reason")`                 | The same, for the tools of typespec-mcp-emitter as well.                                                                                                                                                                            |
 | An OpenAPI extension                 | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds. More of them are a list, or have a space between, as in the `scope` of OAuth.                                  |
 
@@ -183,18 +183,20 @@ A field the contract doesn't have is skipped. A known kind with a missing field 
 
 ## Diagnostics
 
-| Code                       | Severity | Cause                                                                                                                                        |
-| -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `duplicate-command-name`   | error    | Two operations would be the same command. Give one of them a `@commandName`.                                                                 |
-| `duplicate-type-name`      | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                                                                  |
-| `invalid-command-name`     | error    | A `@commandName` isn't lowercase words with one space between them.                                                                          |
-| `empty-not-command-reason` | error    | A `@notCommand` has no reason.                                                                                                               |
-| `invalid-failure-count`    | error    | Something with `@failureCount` is optional, or is neither a whole number nor a list.                                                         |
-| `invalid-unix-time`        | error    | Something with `@unixTime` isn't a number in JSON.                                                                                           |
-| `misplaced-mark`           | error    | A `@harmlessWhen` or a `@failureCount` is inside another value, or a `@unixTime` in a union that became JSON. A command can't find it there. |
-| `unknown-command-column`   | error    | The items of the answer don't have a field from `@commandColumns`, or there is no list.                                                      |
-| `unsupported-type`         | error    | The emitter can't write a type that is right for every value. See below.                                                                     |
-| `untagged-union`           | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`.                                               |
+| Code                       | Severity | Cause                                                                                                         |
+| -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
+| `duplicate-command-name`   | error    | Two operations would be the same command. Give one of them a `@commandName`.                                  |
+| `duplicate-type-name`      | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                                   |
+| `invalid-command-name`     | error    | A `@commandName` isn't lowercase words with one space between them.                                           |
+| `empty-not-command-reason` | error    | A `@notCommand` has no reason.                                                                                |
+| `invalid-failure-count`    | error    | Something with `@failureCount` is optional, or is neither a whole number nor a list.                          |
+| `invalid-unix-time`        | error    | Something with `@unixTime` isn't a number in JSON.                                                            |
+| `misplaced-mark`           | error    | A command can reach a `@harmlessWhen`, a `@failureCount` or a `@unixTime`, and can't use it there. See below. |
+| `unknown-command-column`   | error    | The items of the answer don't have a field from `@commandColumns`, or there is no list.                       |
+| `unsupported-type`         | error    | The emitter can't write a type that is right for every value. See below.                                      |
+| `untagged-union`           | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`.                |
+
+No mark gets lost without a word. The emitter compares every mark that a command can reach in the contract with the marks the command uses, and one that is left over is `misplaced-mark`. A `@harmlessWhen` has to be on a parameter or a field of the body itself, and a `@failureCount` on the body of an answer or a field of it. A `@unixTime` can be anywhere in an answer, but not in a union that became JSON. The marks of an operation that isn't a command don't count, and neither does a `@failureCount` in a refusal or a `@unixTime` in a request.
 
 These are `unsupported-type`:
 

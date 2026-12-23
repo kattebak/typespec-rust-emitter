@@ -29,10 +29,11 @@ export async function $onEmit(
 	context: EmitContext<EmitterOptions>,
 ): Promise<void> {
 	const { program, emitterOutputDir, options } = context;
-	const { types, operations } = resolveContract(program);
+	const contract = resolveContract(program);
+	const { types, operations } = contract;
 	const commands = resolveCommands(
 		program,
-		operations,
+		contract,
 		options["permission-extension"],
 	);
 	if (program.hasError()) return;

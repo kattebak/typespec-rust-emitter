@@ -100,6 +100,16 @@ impl Times {
     }
 }
 
+/// Puts dates in the details of a refusal, which a person sees too.
+fn dated(mut error: Error<()>, times: Option<&Times>) -> Error<()> {
+    if let (Error::Refused { reply, .. }, Some(times)) = (&mut error, times) {
+        let mut answer = reply.json().unwrap_or_default();
+        times.write_dates(&mut answer);
+        reply.text = answer.to_string();
+    }
+    error
+}
+
 fn write_date(value: &mut Value, per_second: f64, zero: Option<&str>) {
     let Some(number) = value.as_f64() else {
         return;
@@ -272,7 +282,7 @@ impl Command {
             let failures = self.failures(form, answer.as_ref());
             let times = self.times(form);
             let text = reply.text.clone();
-            let read = (self.read)(reply);
+            let read = (self.read)(reply).map_err(|error| dated(error, times));
             let printed = match answer {
                 _ if is_json => print_unchanged(&text),
                 _ if read.is_err() => Ok(()),

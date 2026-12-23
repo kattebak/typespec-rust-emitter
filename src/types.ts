@@ -157,6 +157,24 @@ export function findMark(source: ModelProperty | Scalar, mark: Mark) {
 	return source.decorators.find(({ definition }) => definition?.name === mark);
 }
 
+/** The place of a mark in the contract, which every copy of the property shares. */
+export function placeOf(
+	source: ModelProperty | Scalar,
+	mark: Mark,
+): object | undefined {
+	const found = findMark(source, mark);
+	return found && (found.node ?? source);
+}
+
+/** Whether the type is one value that says nothing about a time. */
+function isFlat(type: TypeRef): boolean {
+	if (type.kind === "option") return isFlat(type.of);
+	if (type.kind === "builtin") return !type.time;
+	if (type.kind !== "declared" || type.time) return false;
+	const { kind } = type.declaration.shape;
+	return kind === "enum" || kind === "newtype";
+}
+
 /** The Rust type of a plain value, whatever the contract calls it. */
 export function baseName(type: TypeRef): string | undefined {
 	if (type.kind === "builtin") return type.name;
@@ -192,8 +210,13 @@ export class TypeResolver {
 	readonly #program: Program;
 	readonly #metadata: MetadataInfo;
 	readonly #declared = new Map<Type, Map<Visibility, Declared>>();
-	/** The unions that became JSON, which keeps nothing of what is in them. */
-	readonly #untagged = new Set<Type>();
+	/** The places with a @unixTime that a Rust type came to know. */
+	readonly times = new Set<object>();
+	/**
+	 * What an answer has as one value without a time, such as a union that became JSON. Of
+	 * a mark that is deeper in the contract nothing is left.
+	 */
+	readonly flat = new Set<Type>();
 
 	constructor(program: Program) {
 		this.#program = program;
@@ -282,58 +305,6 @@ export class TypeResolver {
 			: this.reference(body.type, form, place);
 	}
 
-	/**
-	 * The names in a type that have a mark. It reads the contract and not the Rust type,
-	 * which has lost what is in a union that became JSON.
-	 */
-	marked(type: Type, visibility: Visibility, mark: Mark): string[] {
-		return [...this.#inside(type, visibility)].flatMap((own) =>
-			(own.kind === "ModelProperty" || own.kind === "Scalar") &&
-			findMark(own, mark)
-				? [own.name]
-				: [],
-		);
-	}
-
-	/** The names in a type that have a mark, and that are lost because a union became JSON. */
-	markedInJson(type: Type, visibility: Visibility, mark: Mark): string[] {
-		return [...this.#inside(type, visibility)]
-			.filter((own) => this.#untagged.has(own))
-			.flatMap((union) => this.marked(union, visibility, mark));
-	}
-
-	/** The type and everything in it that this visibility sends or answers. */
-	*#inside(
-		type: Type,
-		visibility: Visibility,
-		seen = new Set<Type>(),
-	): Generator<Type> {
-		if (seen.has(type)) return;
-		seen.add(type);
-		yield type;
-		for (const inner of this.#parts(type, visibility)) {
-			yield* this.#inside(inner, visibility, seen);
-		}
-	}
-
-	#parts(type: Type, visibility: Visibility): Type[] {
-		switch (type.kind) {
-			case "ModelProperty":
-				return [type.type];
-			case "Scalar":
-				return type.baseScalar ? [type.baseScalar] : [];
-			case "Union":
-				return [...type.variants.values()].map((variant) => variant.type);
-			case "Model": {
-				// An item holds more than other values do, such as its @path properties.
-				const fields = this.#properties(type, visibility | Visibility.Item);
-				return type.indexer ? [...fields, type.indexer.value] : fields;
-			}
-			default:
-				return [];
-		}
-	}
-
 	property(
 		property: ModelProperty,
 		visibility: Visibility,
@@ -341,7 +312,16 @@ export class TypeResolver {
 	): TypeRef {
 		const encoded = getEncode(this.#program, property);
 		const type = encoded?.type ?? property.type;
-		return this.#timed(property, this.reference(type, visibility, place));
+		const found = this.#timed(
+			property,
+			this.reference(type, visibility, place),
+		);
+		return this.#noteFlat(property, visibility, found);
+	}
+
+	#noteFlat(source: Type, visibility: Visibility, type: TypeRef): TypeRef {
+		if (visibility & Visibility.Read && isFlat(type)) this.flat.add(source);
+		return type;
 	}
 
 	/** Gives the numbers in a type the time that the property or the scalar says they are. */
@@ -362,7 +342,10 @@ export class TypeResolver {
 
 	#time(source: ModelProperty | Scalar): UnixTime | undefined {
 		const mark = this.#program.stateMap(stateKeys.unixTime).get(source);
-		if (mark) return mark;
+		if (mark) {
+			this.times.add(placeOf(source, "@unixTime") ?? source);
+			return mark;
+		}
 		const encoding = getEncode(this.#program, source)?.encoding;
 		if (encoding === "unixTimestamp") return { unit: "seconds" };
 		const base = source.kind === "Scalar" ? source.baseScalar : undefined;
@@ -370,6 +353,11 @@ export class TypeResolver {
 	}
 
 	reference(type: Type, visibility: Visibility, place: Place): TypeRef {
+		const found = this.#resolve(type, visibility, place);
+		return this.#noteFlat(type, visibility, found);
+	}
+
+	#resolve(type: Type, visibility: Visibility, place: Place): TypeRef {
 		switch (type.kind) {
 			case "Scalar":
 				return this.#timed(type, this.#scalar(type, place));
@@ -536,7 +524,6 @@ export class TypeResolver {
 				})),
 			}));
 		}
-		this.#untagged.add(union);
 		reportDiagnostic(this.#program, {
 			code: "untagged-union",
 			format: { name: getTypeName(union) },

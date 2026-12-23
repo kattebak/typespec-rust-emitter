@@ -20,8 +20,8 @@ const tester = createTester(resolvePath(import.meta.dirname, ".."), {
 
 async function resolve(code: string) {
 	const [{ program }] = await tester.compileAndDiagnose(code);
-	const { operations } = resolveContract(program);
-	const commands = resolveCommands(program, operations, "x-scope");
+	const contract = resolveContract(program);
+	const commands = resolveCommands(program, contract, "x-scope");
 	const codes = program.diagnostics
 		.filter(({ severity }) => severity === "error")
 		.map(({ code }) => code.replace("@kattebak/typespec-rust-emitter/", ""));
@@ -205,6 +205,8 @@ test("an operation is left out of the commands by itself or by what it is in", a
 			/** x */ @route("/e") op readE(): void;
 		}
 		/** x */ @route("/f") op readF(): void;
+		@notCommand("g") interface Base<T> { /** x */ @route("/g") readG(): T; }
+		interface G extends Base<string> {}
 		}
 	`);
 	assert.deepEqual(codes, []);
@@ -212,7 +214,7 @@ test("an operation is left out of the commands by itself or by what it is in", a
 		commands.map(({ operation }) => operation.http.path),
 		["/f"],
 	);
-	assert.equal(resolveContract(program).operations.length, 5);
+	assert.equal(resolveContract(program).operations.length, 6);
 });
 
 test("a permission can be more than one", async () => {
@@ -297,6 +299,8 @@ test("a field that a command can't find when it matters is refused", async () =>
 		"input: { either: Record<Named> | string }",
 		"input: { either: Tree | string }",
 		"input: { either: Heir | string }",
+		"input: { either: [Named] | string }",
+		"input: { ...Named; either: [string, { all: Named[] }] | string }",
 	]) {
 		const { codes } = await resolve(`
 			model Named { @harmlessWhen(false) permanent?: boolean = false; }
@@ -320,25 +324,65 @@ test("a count of failures or a time that a command can't find is refused", async
 		"{ either: Timed | string }",
 		"{ either: Moment | string }",
 		"{ @body either: Timed | { other: string } }",
+		"{ either: [Counts] | string }",
+		"{ either: [string, Timed[]] | string }",
+		"{ @encode(string) text: Moment }",
+		"{ @statusCode @failureCount status: 201 }",
+		'{ @statusCode @unixTime("seconds") status: 201 }',
+		'{ @header @failureCount contentType: "application/json"; @body text: string[] }',
+		"{ @statusCode _: 201; @body a: Plain } | { @statusCode @failureCount status: 201; @body a: Plain }",
+		"{ @harmlessWhen(false) permanent: boolean }",
 	]) {
 		const { codes } = await resolve(`
 			model Counts { @failureCount failed: int32; }
 			model Timed { @unixTime("seconds") at: int64; }
 			@unixTime("seconds") scalar Moment extends int64;
-			model Result { result: ${answer.startsWith("{") ? "string" : answer}; }
-			/** x */ @post op move(): ${answer.startsWith("{") ? answer : "Result"};
+			model Plain { a: string; }
+			alias Answer = ${answer};
+			/** x */ @post op move(): ${answer.startsWith("Counts") ? "{ result: Answer }" : "Answer"};
 		`);
 		assert.deepEqual(codes, ["misplaced-mark"], answer);
 	}
 });
 
-test("a mark in a refusal or an encoded time in a union stays as it was", async () => {
-	const { codes } = await resolve(`
-		model Counts { @failureCount failed: int32; }
-		@error model Refused { @statusCode _: 409; inner: Counts; }
-		/** x */ @post op move(): { either: { @encode("unixTimestamp", int64) at: utcDateTime } | string } | Refused;
-	`);
-	assert.deepEqual(codes, []);
+test("a mark that is about something else isn't lost", async () => {
+	for (const code of [
+		// A refusal ends with 1 whatever it counts, and an encoding is no mark.
+		`@error model Refused { @statusCode _: 409; inner: Counts; }
+		/** x */ @post op move(): { either: { @encode("unixTimestamp", int64) at: utcDateTime } | string } | Refused;`,
+		// Only one of the request and the answer is what the mark is about.
+		"/** x */ @post op save(@body input: Named): { result: Named } | { @statusCode _: 202; ...Named };",
+		"/** x */ @post op save(@body input: { ...Counts }): Counts;",
+		// A person types this time, and sees none.
+		'/** x */ @post op save(@body input: { either: { @unixTime("seconds") at: int64 } | string }): void;',
+		// No command reaches these.
+		'/** x */ @notCommand("a") @post op save(@body input: Named[]): { inner: Counts }; /** x */ @route("/b") op read(): Named;',
+		"model Unused { inner: Named[]; counts: Counts[]; } /** x */ op read(): void;",
+		`model Draft { @visibility(Lifecycle.Create) @harmlessWhen(false) send?: boolean = false; text: string; }
+		/** x */ @post op create(@body draft: Draft): Draft; /** x */ @patch(#{ implicitOptionality: true }) op update(@body drafts: Draft[]): void;`,
+		// The nearest mark counts.
+		`@unixTime("seconds") scalar Moment extends int64;
+		/** x */ op read(): { @unixTime("milliseconds") at: Moment };`,
+	]) {
+		const { codes } = await resolve(`
+			model Named { @harmlessWhen(false) permanent?: boolean = false; }
+			model Counts { @failureCount failed: int32; }
+			${code}
+		`);
+		assert.deepEqual(codes, [], code);
+	}
+});
+
+test("a mark that no command uses in its own place is refused", async () => {
+	for (const code of [
+		"/** x */ @post op move(@body input: { @failureCount failed: int32 }): void;",
+		"/** x */ @post op move(@bodyRoot input: { @bodyIgnore @harmlessWhen(1) level?: int32; a: string }): void;",
+		`model Report { @failureCount failed: int32; }
+		/** x */ @post op move(): Report; /** x */ @route("/b") @post op check(): { reports: Report[] };`,
+	]) {
+		const { codes } = await resolve(code);
+		assert.deepEqual(codes, ["misplaced-mark"], code);
+	}
 });
 
 test("a number keeps every digit", async () => {
@@ -381,6 +425,7 @@ test("a time is found by its mark, its encoding or its scalar", async () => {
 			count: int64;
 		}
 		/** x */ op read(): { ...Times };
+		/** x */ @route("/copy") op copy(): Read<Times>;
 		/** x */ @route("/now") op now(): { @header contentType: "application/json"; @body @unixTime("seconds") at: int64 };
 	`);
 	assert.deepEqual(codes, []);
