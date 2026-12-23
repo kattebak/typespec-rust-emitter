@@ -531,3 +531,191 @@ fn only_a_command_that_reads_accepts_a_reader_that_stops_early() {
         server.requests();
     }
 }
+
+#[test]
+fn a_person_sees_dates_and_a_script_the_numbers() {
+    let answer = (
+        "200 OK",
+        r#"{"items":[{"startsAt":1766484000.5,"paidAt":0,"minutes":30,"outcomes":[{"kind":"seen","at":1766484000999},{"kind":"missed","at":2},{"kind":"new","at":3}],"reminders":{"first":-1},"previous":{"startsAt":null,"paidAt":1,"minutes":0,"outcomes":[],"reminders":{"far":9007199254740991}}}]}"#,
+    );
+    let server = Server::new(&[answer, answer]);
+    let visits = ["pets", "visits", "7"];
+    let outcome = run(EXAMPLE, &server.address, &visits, "");
+    assert_eq!(outcome.stderr, "");
+    assert_eq!(
+        outcome.stdout,
+        "startsAt: 2025-12-23T10:00:00Z
+paidAt: never
+minutes: 30
+outcomes:
+  - kind: seen
+    at: 2025-12-23T10:00:00Z
+  - kind: missed
+    at: 2
+  - kind: new
+    at: 3
+reminders:
+  first: 1969-12-31T23:59:59Z
+previous:
+  startsAt: none
+  paidAt: 1970-01-01T00:00:00Z
+  minutes: 0
+  outcomes: none
+  reminders:
+    far: 9007199254740991
+"
+    );
+    let json = [&visits[..], &["--json"]].concat();
+    let outcome = run(EXAMPLE, &server.address, &json, "");
+    assert_eq!(outcome.stdout, format!("{}\n", answer.1));
+    server.requests();
+}
+
+/// Without a terminal a question is a refusal, so nothing reaches a server.
+#[test]
+fn only_what_the_contract_calls_harmless_goes_on_without_a_question() {
+    let done = ("200 OK", r#"{"moved":["7"],"left":[]}"#);
+    let travel = ["pets", "travel"];
+    for (arguments, input) in [
+        (&["--to", "park"][..], ""),
+        (&["--to", "yard", "--for-good=false"], ""),
+        (&["--input", "-"], r#"{"to":"park"}"#),
+        (&["--input", "-", "--to", "park"], r#"{"to":"moon"}"#),
+        (&["--to", "moon", "--for-good", "--yes"], ""),
+    ] {
+        let server = Server::new(&[done]);
+        let all = [&travel[..], arguments].concat();
+        let outcome = run(EXAMPLE, &server.address, &all, input);
+        assert_eq!(outcome.code, 0, "{all:?}: {}", outcome.stderr);
+        server.requests();
+    }
+    for (arguments, input) in [
+        (&[][..], ""),
+        (&["--to", "moon"], ""),
+        (&["--to", "Park"], ""),
+        (&["--for-good=false"], ""),
+        (&["--to", "park", "--for-good"], ""),
+        (&["--input", "-"], r#"{"to":"park","forGood":true}"#),
+        (
+            &["--input", "-"],
+            r#"{"to":"park","forGood":false,"forGood":true}"#,
+        ),
+        (&["--input", "-", "--to", "moon"], r#"{"to":"park"}"#),
+    ] {
+        let all = [&travel[..], arguments].concat();
+        let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, input);
+        let question = "may be impossible to undo. Add --yes";
+        assert_eq!(outcome.code, 2, "{all:?}: {}", outcome.stderr);
+        assert!(outcome.stderr.contains(question), "{}", outcome.stderr);
+    }
+}
+
+#[test]
+fn a_list_of_what_failed_ends_with_1_after_the_answer() {
+    let server = Server::new(&[("200 OK", r#"{"moved":["1"],"left":["2","3"]}"#)]);
+    let travel = ["pets", "travel", "--to", "park"];
+    let outcome = run(EXAMPLE, &server.address, &travel, "");
+    assert_eq!(outcome.code, 1);
+    assert_eq!(outcome.stdout, "moved:\n  - 1\nleft:\n  - 2\n  - 3\n");
+    assert_eq!(outcome.stderr, "Not everything was done: left has 2\n");
+    server.requests();
+
+    // Another answer has the same list without a mark, and a marked one of its own.
+    for (answer, code, stderr) in [
+        (r#"{"left":["2"],"lost":[]}"#, 0, ""),
+        (
+            r#"{"left":[],"lost":["3"]}"#,
+            1,
+            "Not everything was done: lost has 1\n",
+        ),
+    ] {
+        let server = Server::new(&[("202 Accepted", answer)]);
+        let outcome = run(EXAMPLE, &server.address, &travel, "");
+        assert_eq!((outcome.code, outcome.stderr.as_str()), (code, stderr));
+        server.requests();
+    }
+}
+
+#[test]
+fn a_whole_answer_can_be_a_list_of_what_failed_or_a_time() {
+    let groom = ["pets", "groom"];
+    let server = Server::new(&[("200 OK", "[]"), ("200 OK", r#"["Al"]"#)]);
+    let outcome = run(EXAMPLE, &server.address, &groom, "");
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (0, ""));
+    let outcome = run(EXAMPLE, &server.address, &groom, "");
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (1, "Al\n"));
+    let reason = "Not everything was done: scared has 1\n";
+    assert_eq!(outcome.stderr, reason);
+    server.requests();
+
+    let server = Server::new(&[("200 OK", "1766484000"), ("200 OK", "1766484000")]);
+    let closing = ["pets", "closing"];
+    let outcome = run(EXAMPLE, &server.address, &closing, "");
+    assert_eq!(outcome.stdout, "2025-12-23T10:00:00Z\n");
+    let json = [&closing[..], &["--json"]].concat();
+    let outcome = run(EXAMPLE, &server.address, &json, "");
+    assert_eq!(outcome.stdout, "1766484000\n");
+    server.requests();
+}
+
+#[test]
+fn a_refusal_shows_a_date_and_its_json_the_number() {
+    let answer = (
+        "409 Conflict",
+        r#"{"message":"Al rests","details":{"until":1766484000}}"#,
+    );
+    let server = Server::new(&[answer, answer]);
+    let sentence = "Al rests\n  until: 2025-12-23T10:00:00Z\n";
+    for (mode, stdout) in [
+        (&[][..], String::new()),
+        (&["--json"], format!("{}\n", answer.1)),
+    ] {
+        let groom = [&["pets", "groom"], mode].concat();
+        let outcome = run(EXAMPLE, &server.address, &groom, "");
+        assert_eq!((outcome.code, outcome.stdout), (1, stdout));
+        assert_eq!(outcome.stderr, sentence);
+    }
+    server.requests();
+}
+
+#[test]
+fn a_page_with_failures_is_the_last_and_shows_them() {
+    let server = Server::new(&[
+        ("200 OK", r#"{"items":["1"],"unread":[],"next":"2"}"#),
+        ("200 OK", r#"{"items":["2"],"unread":["3","4"],"next":"3"}"#),
+    ]);
+    let outcome = run(EXAMPLE, &server.address, &["pets", "checkups"], "");
+    assert_eq!(outcome.code, 1);
+    assert_eq!(outcome.stdout, "1\n2\n\nunread:\n  - 3\n  - 4\nnext: 3\n");
+    assert_eq!(outcome.stderr, "Not everything was done: unread has 2\n");
+    server.requests();
+}
+
+#[test]
+fn a_number_is_harmless_only_when_every_digit_is_that_of_the_contract() {
+    for (arguments, is_harmless) in [
+        (&["--force", "0"][..], true),
+        (&["--force", "0.0"], true),
+        (&["--force", "0.5"], false),
+        (&["--budget", "9007199254740993"], true),
+        (&["--budget", "9007199254740992"], false),
+    ] {
+        let all = [&["pets", "groom"], arguments].concat();
+        if is_harmless {
+            let server = Server::new(&[("200 OK", "[]")]);
+            let outcome = run(EXAMPLE, &server.address, &all, "");
+            assert_eq!(outcome.code, 0, "{all:?}: {}", outcome.stderr);
+            server.requests();
+        } else {
+            let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, "");
+            assert_eq!(outcome.code, 2, "{all:?}: {}", outcome.stderr);
+        }
+    }
+}
+
+#[test]
+fn help_names_every_permission() {
+    let help = run(EXAMPLE, "", &["pets", "travel", "--help"], "").stdout;
+    let sentence = "Needs the permissions pets:read, pets:write and pets:move.";
+    assert!(help.contains(sentence), "{help}");
+}

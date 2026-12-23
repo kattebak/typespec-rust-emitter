@@ -16,6 +16,7 @@ const INLINE: Record<string, string> = {
 	"getCalendarFeedIcal 200": "GetCalendarFeedIcalResponse200",
 	"getCalendarFeedIcal 304": "GetCalendarFeedIcalResponse304",
 	"getCalendarFeedIcal 404": "GetCalendarFeedIcalResponse404",
+	"groom 200": "Vec<String>",
 	"list 200": "PagePet",
 	"listCalendarSuggestions 200": "ResultListCalendarSuggestionResponse",
 	"listFilters 200": "ResultListFilterResponse",
@@ -28,6 +29,7 @@ const INLINE: Record<string, string> = {
 	"searchAddresses 200": "ResultListAddressResponse",
 	"story 200": "StoryResponse200",
 	"updateMessageFlags 200": "UpdateMessageFlagsResponse",
+	"visits 200": "PageVisit",
 };
 
 interface Schema {
@@ -246,7 +248,7 @@ const seen = new Set(known.map((pair) => pair.join(" ")));
 const newer = sampleAll(true).filter((pair) => !seen.has(pair.join(" ")));
 
 const arms = targets.map(({ name: target, rust, schema }) => {
-	const type = `contract::types::${rust}`;
+	const type = rust.startsWith("Vec<") ? rust : `contract::types::${rust}`;
 	const isUnknown = isClosed(schema)
 		? `|value| matches!(value, ${type}::Unknown(_))`
 		: "|_| false";

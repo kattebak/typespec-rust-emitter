@@ -6,6 +6,12 @@ use std::error::Error as _;
 use std::fmt;
 use std::time::Duration;
 
+/// How often an operation is sent when the server keeps saying that it is too busy.
+const TRIES: u32 = 10;
+
+/// The most seconds to wait before the next try, unless the server asks for more.
+const LONGEST_BACKOFF: u64 = 60;
+
 /// One operation of the contract, with everything it sends.
 pub trait Operation: Serialize + serde::de::DeserializeOwned {
     const CALL: Call;
@@ -23,6 +29,8 @@ pub struct Call {
     pub operation: &'static str,
     pub method: &'static str,
     pub path: &'static str,
+    /// Whether it changes nothing on the server, so that sending it twice does no harm.
+    pub is_read: bool,
     pub parameters: &'static [Parameter],
     /// The field that holds the body, and the content type of that body.
     pub body: Option<(&'static str, &'static str)>,
@@ -123,6 +131,12 @@ impl Reply {
         Err(serde_json::Error::custom(reason))
     }
 
+    /// Whether the server may have done the operation, although it didn't say so. "Too busy"
+    /// or an error can come after a part of the work, or from something before the server.
+    fn is_doubtful(&self) -> bool {
+        matches!(self.status, ..400 | 429 | 500..)
+    }
+
     /// What the log of the server knows this answer by.
     fn trace(&self) -> String {
         let id = self.header("x-correlation-id").unwrap_or("none");
@@ -188,9 +202,9 @@ impl<R> fmt::Display for Error<R> {
                     visible(&source.to_string()),
                     reply.trace(),
                 )?;
-                match reply.status {
-                    400.. => Ok(()),
-                    _ => write_doubt(f, reply.call),
+                match reply.is_doubtful() {
+                    true => write_doubt(f, reply.call),
+                    false => Ok(()),
                 }
             }
             Self::Incomplete(reason) => write!(f, "Not everything was done: {reason}"),
@@ -215,9 +229,9 @@ fn write_causes(f: &mut fmt::Formatter<'_>, error: &reqwest::Error) -> fmt::Resu
 
 /// Without a clear answer to a change, only the person can find out.
 fn write_doubt(f: &mut fmt::Formatter<'_>, call: &Call) -> fmt::Result {
-    match call.method {
-        "GET" | "HEAD" => Ok(()),
-        _ => f.write_str("\nThe server may have done it. Look before you try again."),
+    match call.is_read {
+        true => Ok(()),
+        false => f.write_str("\nThe server may have done it. Look before you try again."),
     }
 }
 
@@ -254,7 +268,10 @@ fn write_refusal(f: &mut fmt::Formatter<'_>, reply: &Reply) -> fmt::Result {
     if reply.status >= 500 {
         write!(f, "\n({})", reply.trace())?;
     }
-    Ok(())
+    match reply.is_doubtful() {
+        true => write_doubt(f, reply.call),
+        false => Ok(()),
+    }
 }
 
 /// Sends operations to one server. It has no `Debug`, which would show the token.
@@ -290,9 +307,12 @@ impl Client {
         read::<O>(self.call(&O::CALL, &fields).await?)
     }
 
-    /// Sends the fields of an operation, and leaves the answer as the server wrote it.
+    /// Sends the fields of an operation, and leaves the answer as the server wrote it. Only
+    /// an operation that reads goes again when the server is too busy, `TRIES` times at most.
     pub async fn call<R>(&self, call: &'static Call, fields: &Value) -> Result<Reply, Error<R>> {
+        let mut tries = 0;
         loop {
+            tries += 1;
             let request = self.request(call, fields).map_err(Error::Invalid)?;
             let lost = |source| Error::Lost { call, source };
             let response = self.http.execute(request).await.map_err(lost)?;
@@ -302,13 +322,15 @@ impl Client {
                 headers: response.headers().clone(),
                 text: response.text().await.map_err(lost)?,
             };
-            // The server did nothing yet, so the same request can go again.
-            let wait = reply
+            let can_repeat = reply.status == 429 && call.is_read && tries < TRIES;
+            let wait: Option<u64> = reply
                 .header("retry-after")
                 .and_then(|value| value.parse().ok());
-            let Some(seconds) = wait.filter(|_| reply.status == 429) else {
+            let Some(wait) = wait.filter(|_| can_repeat) else {
                 return Ok(reply);
             };
+            // Longer each time, and never shorter than the server asks.
+            let seconds = wait.max(LONGEST_BACKOFF.min(1 << (tries - 1)));
             eprintln!("The server is busy. Going on in {seconds} seconds.");
             tokio::time::sleep(Duration::from_secs(seconds)).await;
         }

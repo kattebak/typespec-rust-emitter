@@ -1,31 +1,43 @@
-import {
-	getNotToolReason,
-	getToolEffect,
-} from "@kattebak/typespec-mcp-emitter";
+import { getNotToolReason } from "@kattebak/typespec-mcp-emitter";
 import {
 	getDoc,
-	getMaxItems,
-	getMaxLength,
-	getMaxValue,
-	getMinItems,
-	getMinLength,
-	getMinValue,
+	getMaxItemsAsNumeric,
+	getMaxLengthAsNumeric,
+	getMaxValueAsNumeric,
+	getMinItemsAsNumeric,
+	getMinLengthAsNumeric,
+	getMinValueAsNumeric,
 	getSummary,
+	type Interface,
 	isSecret,
 	type ModelProperty,
+	type Namespace,
+	type Numeric,
 	type Program,
 	serializeValueAsJson,
 	type Type,
+	type Operation as TypeSpecOperation,
+	type Value,
 } from "@typespec/compiler";
 import { getExtensions } from "@typespec/openapi";
 import { reportDiagnostic, stateKeys } from "./lib.js";
+import { checkMarks } from "./marks.js";
 import { claimName, toKebabCase, toSentence } from "./names.js";
-import type { Answer, Operation } from "./operations.js";
-import type { Field, Member, TypeRef } from "./types.js";
+import type { Answer, Contract, Operation } from "./operations.js";
+import {
+	baseName,
+	type Field,
+	fieldsOf,
+	findMark,
+	hasMark,
+	isNumber,
+	type Member,
+	type TypeRef,
+} from "./types.js";
 
 export interface Range {
-	min?: number;
-	max?: number;
+	min?: Numeric;
+	max?: Numeric;
 }
 
 export type Kind =
@@ -51,6 +63,10 @@ export interface Argument {
 	fallback?: string;
 	/** The argument that sends `null`. */
 	clearedBy?: string;
+	/** The values, as JSON, with which the operation erases or sends nothing. */
+	harmless?: { values: string[]; isWhenAbsent: boolean };
+	/** The property of the contract. */
+	source?: ModelProperty;
 }
 
 export interface Command {
@@ -58,9 +74,7 @@ export interface Command {
 	name: string;
 	doc: string;
 	operation: Operation;
-	/** What it does on the server. `Destroy` needs a yes before it goes on. */
-	effect: "Read" | "Change" | "Destroy";
-	permission?: string;
+	permissions: string[];
 	arguments: Argument[];
 	/**
 	 * The parameter and the field of the answer that hold the token of the next page. Only
@@ -70,8 +84,16 @@ export interface Command {
 	/** The type of the items, when the answer is a list, and the field that holds them. */
 	items?: { field?: string; type: TypeRef };
 	columns: string[];
-	/** The fields that count what the server didn't do, each with the statuses of its answer. */
-	failures: { range: Answer["range"]; field: string }[];
+	/**
+	 * What counts or lists what the server didn't do, each with the statuses of its answer.
+	 * It is a field of the body, or the whole body.
+	 */
+	failures: {
+		range: Answer["range"];
+		name: string;
+		isBody: boolean;
+		source?: ModelProperty;
+	}[];
 }
 
 /** Arguments the runtime adds to commands itself. */
@@ -80,17 +102,38 @@ const TAKEN_ARGUMENTS = ["help", "input", "json", "version", "yes"];
 /** Every operation is a command, except where the contract gives a reason why not. */
 export function resolveCommands(
 	program: Program,
-	all: Operation[],
+	contract: Contract,
 	permissionExtension?: string,
 ): Command[] {
-	const operations = all.filter(
-		({ http }) => getNotToolReason(program, http.operation) === undefined,
+	const operations = contract.operations.filter(
+		({ http: { operation } }) =>
+			getNotToolReason(program, operation) === undefined &&
+			!isNotCommand(program, operation),
 	);
 	const names = nameCommands(program, operations);
 	const commands = operations.map((operation, index) =>
 		resolveCommand(program, operation, names[index], permissionExtension),
 	);
+	checkMarks(program, contract, commands);
 	return commands.sort((a, b) => (a.name < b.name ? -1 : 1));
+}
+
+/** Whether the operation, or what it is in, has a @notCommand. */
+function isNotCommand(
+	program: Program,
+	target: TypeSpecOperation | Interface | Namespace,
+): boolean {
+	const owner =
+		(target.kind === "Operation" ? target.interface : undefined) ??
+		target.namespace;
+	const marks = program.stateMap(stateKeys.notCommand);
+	// An interface has the operations of those it extends, so it has their mark too.
+	const isMarked = (own: typeof target): boolean =>
+		marks.has(own) ||
+		(own.kind === "Interface" && own.sourceInterfaces.some(isMarked));
+	return (
+		isMarked(target) || (owner !== undefined && isNotCommand(program, owner))
+	);
 }
 
 function resolveCommand(
@@ -99,18 +142,14 @@ function resolveCommand(
 	name: string,
 	permissionExtension?: string,
 ): Command {
-	const { http, request, body } = operation;
+	const { http, effect, request, body } = operation;
 	const target = http.operation;
 	const answers = operation.answers.filter(({ isRefusal }) => !isRefusal);
 	const answer = answers[0]?.body;
 	const answered = fieldsOf(answer);
-	// Without a mark, only a GET or a HEAD is sure to do no harm.
-	const isGet = http.verb === "get" || http.verb === "head";
-	const effect = getToolEffect(program, target) ?? (isGet ? "Read" : "Destroy");
 	const token = answered.find(isPageToken);
-	const parameter = fieldsOf({ kind: "declared", declaration: request }).find(
-		isPageToken,
-	);
+	const sent = fieldsOf({ kind: "declared", declaration: request });
+	const parameter = sent.find(isPageToken);
 	const page =
 		effect === "Read" && parameter && token
 			? { parameter: parameter.name, field: token.name }
@@ -133,7 +172,7 @@ function resolveCommand(
 	}
 	const taken = new Set(TAKEN_ARGUMENTS);
 	const parameters = operation.parameters.flatMap(({ field, place }, index) => {
-		const source = shapeFields(request.shape)[index];
+		const source = sent[index];
 		if (page && source === parameter) return [];
 		const argument = resolveArgument(program, source, taken);
 		return [
@@ -148,11 +187,11 @@ function resolveCommand(
 		name,
 		doc: about.filter(Boolean).join("\n\n"),
 		operation,
-		effect,
-		permission:
-			permissionExtension &&
-			getExtensions(program, target).get(permissionExtension as `x-${string}`),
-		arguments: [...parameters, ...bodyArguments(program, body?.type, taken)],
+		permissions: resolvePermissions(program, target, permissionExtension),
+		arguments: [
+			...parameters,
+			...bodyArguments(program, body?.type, taken, http.verb === "patch"),
+		],
 		page,
 		items,
 		columns,
@@ -160,18 +199,42 @@ function resolveCommand(
 	};
 }
 
-/** A count that can be absent or isn't a number would hide a failure. */
+/** A list, or one text with spaces between them like the `scope` of OAuth. */
+function resolvePermissions(
+	program: Program,
+	target: TypeSpecOperation,
+	extension = "",
+): string[] {
+	const found = getExtensions(program, target).get(extension as `x-${string}`);
+	return [found ?? []]
+		.flat()
+		.flatMap((text) => String(text).split(/\s+/))
+		.filter(Boolean);
+}
+
+/** A count that can be absent, or that is neither a number nor a list, would hide a failure. */
 function resolveFailures(
 	program: Program,
 	answers: Answer[],
 ): Command["failures"] {
-	return answers.flatMap(({ body, range }) => {
-		const counts = fieldsOf(body).filter((field) =>
-			hasMark(field, "@failureCount"),
-		);
+	return answers.flatMap(({ body, range, source: { responses } }) => {
+		const counts = fieldsOf(body)
+			.filter((field) => hasMark(field, "@failureCount"))
+			.map((field) => ({ ...field, isBody: false }));
+		const whole = responses
+			.flatMap((response) => response.body?.property ?? [])
+			.find((property) => findMark(property, "@failureCount"));
+		if (body && whole) {
+			const { name, optional } = whole;
+			counts.push({
+				...{ name, type: body, optional, source: whole },
+				isBody: true,
+			});
+		}
 		for (const { name, type, optional, source } of counts) {
 			const { kind } = resolveKind(program, type, source);
-			if (source && (optional || kind !== "Integer")) {
+			const isCount = kind === "Integer" || type.kind === "list";
+			if (source && (optional || !isCount)) {
 				reportDiagnostic(program, {
 					code: "invalid-failure-count",
 					format: { name },
@@ -179,7 +242,12 @@ function resolveFailures(
 				});
 			}
 		}
-		return counts.map(({ name }) => ({ range, field: name }));
+		return counts.map(({ name, isBody, source }) => ({
+			range,
+			name,
+			isBody,
+			source,
+		}));
 	});
 }
 
@@ -188,11 +256,12 @@ function bodyArguments(
 	program: Program,
 	type: TypeRef | undefined,
 	taken: Set<string>,
+	isPatch: boolean,
 ): Argument[] {
 	if (!type) return [];
 	if (type.kind === "declared" && type.declaration.shape.kind === "struct") {
 		return type.declaration.shape.fields.map((field) => ({
-			...resolveArgument(program, field, taken),
+			...resolveArgument(program, field, taken, isPatch),
 			field: field.name,
 		}));
 	}
@@ -205,6 +274,7 @@ function resolveArgument(
 	program: Program,
 	field: Field,
 	taken: Set<string>,
+	isPatch = false,
 ): Argument {
 	const { source } = field;
 	const isNullable = field.type.kind === "option";
@@ -229,8 +299,8 @@ function resolveArgument(
 		isRequired: !field.optional && fallback === undefined,
 		items: isList
 			? {
-					min: limit(program, getMinItems, source),
-					max: limit(program, getMaxItems, source),
+					min: limit(program, getMinItemsAsNumeric, source),
+					max: limit(program, getMaxItemsAsNumeric, source),
 				}
 			: undefined,
 		fallback,
@@ -239,7 +309,67 @@ function resolveArgument(
 			isNullable && kind.kind !== "Json"
 				? claimName(`no-${plain}`, taken, "-value")
 				: undefined,
+		harmless: source && resolveHarmless(program, source, isPatch),
+		source,
 	};
+}
+
+/** In a patch, a field that isn't there keeps the value it has, whatever its default is. */
+function resolveHarmless(
+	program: Program,
+	source: ModelProperty,
+	isPatch: boolean,
+): Argument["harmless"] {
+	const mark = findMark(source, "@harmlessWhen");
+	if (!mark) return undefined;
+	const { defaultValue } = source;
+	const values = mark.args.map(({ value }) =>
+		toJson(program, value as Value, source),
+	);
+	const absent = defaultValue && toJson(program, defaultValue, source);
+	return {
+		values,
+		isWhenAbsent: !isPatch && absent !== undefined && values.includes(absent),
+	};
+}
+
+/**
+ * A value as JSON, with every digit of a number. The compiler gives `null` for a number that
+ * JavaScript can't hold, and `null` is a value of its own.
+ */
+function toJson(program: Program, value: Value, source: ModelProperty): string {
+	const json = serializeValueAsJson(program, value, source);
+	if (value.valueKind === "NumericValue" && typeof json !== "string") {
+		return value.value.toString();
+	}
+	if (json === undefined || !isExact(value)) {
+		reportDiagnostic(program, {
+			code: "unsupported-type",
+			format: { type: `A value of "${source.name}" that JSON can't hold` },
+			target: source,
+		});
+	}
+	return JSON.stringify(json ?? null);
+}
+
+/** Whether JavaScript can hold every number in a list or a structure. */
+function isExact(value: Value): boolean {
+	switch (value.valueKind) {
+		case "ArrayValue":
+			return value.values.every(isExactInside);
+		case "ObjectValue":
+			return [...value.properties.values()].every((own) =>
+				isExactInside(own.value),
+			);
+		default:
+			return true;
+	}
+}
+
+function isExactInside(value: Value): boolean {
+	return value.valueKind === "NumericValue"
+		? value.value.asNumber() !== null
+		: isExact(value);
 }
 
 /** A default as the text of an argument, because the server wants the field anyway. */
@@ -248,11 +378,12 @@ function resolveFallback(
 	source: ModelProperty,
 	kind: Kind,
 ): string | undefined {
-	const { defaultValue, type } = source;
+	const { defaultValue } = source;
 	if (!defaultValue) return undefined;
-	const value = serializeValueAsJson(program, defaultValue, type);
-	if (kind.kind === "Json") return JSON.stringify(value);
-	return value === null ? undefined : String(value);
+	const json = toJson(program, defaultValue, source);
+	if (kind.kind === "Json") return json;
+	if (json === "null") return undefined;
+	return json.startsWith('"') ? JSON.parse(json) : json;
 }
 
 function resolveKind(
@@ -270,26 +401,16 @@ function resolveKind(
 		if (source && isSecretText(program, source)) return { kind: "Secret" };
 		return {
 			kind: "Text",
-			min: limit(program, getMinLength, source),
-			max: limit(program, getMaxLength, source),
+			min: limit(program, getMinLengthAsNumeric, source),
+			max: limit(program, getMaxLengthAsNumeric, source),
 		};
 	}
-	if (!name || !/^[iuf]\d/.test(name)) return { kind: "Json" };
+	if (!name || !isNumber(type)) return { kind: "Json" };
 	return {
 		kind: name.startsWith("f") ? "Float" : "Integer",
-		min: limit(program, getMinValue, source),
-		max: limit(program, getMaxValue, source),
+		min: limit(program, getMinValueAsNumeric, source),
+		max: limit(program, getMaxValueAsNumeric, source),
 	};
-}
-
-/** The Rust type of a plain value, whatever the contract calls it. */
-function baseName(type: TypeRef): string | undefined {
-	if (type.kind === "builtin") return type.name;
-	if (type.kind !== "declared") return undefined;
-	const { shape } = type.declaration;
-	if (shape.kind === "newtype") return shape.of;
-	if (shape.kind !== "enum") return undefined;
-	return shape.of === "string" ? "String" : "i64";
 }
 
 function isSecretText(program: Program, source: ModelProperty): boolean {
@@ -299,9 +420,9 @@ function isSecretText(program: Program, source: ModelProperty): boolean {
 /** The limit on a property, or else on its type or a type below that one. */
 function limit(
 	program: Program,
-	get: (program: Program, target: Type) => number | undefined,
+	get: (program: Program, target: Type) => Numeric | undefined,
 	type: Type | undefined,
-): number | undefined {
+): Numeric | undefined {
 	if (!type) return undefined;
 	const own = get(program, type);
 	if (own !== undefined) return own;
@@ -323,24 +444,8 @@ function limit(
 	}
 }
 
-function shapeFields(shape: Operation["request"]["shape"]): Field[] {
-	return shape.kind === "struct" ? shape.fields : [];
-}
-
-function fieldsOf(type: TypeRef | undefined): Field[] {
-	return type?.kind === "declared" ? shapeFields(type.declaration.shape) : [];
-}
-
 function docOf(type: TypeRef | undefined): string | undefined {
 	return type?.kind === "declared" ? type.declaration.doc : undefined;
-}
-
-function hasMark(field: Field, mark: string): boolean {
-	return Boolean(
-		field.source?.decorators.some(
-			({ definition }) => definition?.name === mark,
-		),
-	);
 }
 
 function isPageToken(field: Field): boolean {
@@ -348,8 +453,8 @@ function isPageToken(field: Field): boolean {
 }
 
 /**
- * The items of an answer that is a list: the array itself, or the only list in it.
- * An object with a list between its other fields isn't one.
+ * The items of an answer that is a list: the array itself, or the only list in it next to
+ * those of failures. An object with a list between its other fields isn't one.
  */
 function findItems(
 	answer: TypeRef | undefined,
@@ -359,8 +464,9 @@ function findItems(
 	const fields = fieldsOf(answer);
 	const lists = fields.filter(({ type }) => type.kind === "list");
 	const marked = lists.find((field) => hasMark(field, "@pageItems"));
-	const isList = lists.length === 1 && (token || fields.length === 1);
-	const found = marked ?? (isList ? lists[0] : undefined);
+	const plain = lists.filter((field) => !hasMark(field, "@failureCount"));
+	const isList = plain.length === 1 && (token || fields.length === 1);
+	const found = marked ?? (isList ? plain[0] : undefined);
 	return found?.type.kind === "list"
 		? { field: found.name, type: found.type.of }
 		: undefined;

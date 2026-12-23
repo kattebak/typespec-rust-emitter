@@ -24,6 +24,26 @@ pub fn is_control(character: char) -> bool {
     character.is_control() || turns_text
 }
 
+/// A time since 1970 as a contract writes its other dates, in UTC and to the second.
+/// Nothing for a year that doesn't have four digits, because such a number is no time.
+pub fn date(seconds: i64) -> Option<String> {
+    const DAY: i64 = 86_400;
+    let (days, second) = (seconds.div_euclid(DAY), seconds.rem_euclid(DAY));
+    // Years that start in March have their leap day at the end, in cycles of 400 years.
+    let days = days + 719_468;
+    let (cycle, day) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    let year = cycle * 400 + year + i64::from(month >= 10);
+    let month = (month + 2) % 12 + 1;
+    let (hour, minute, second) = (second / 3_600, second / 60 % 60, second % 60);
+    (1..=9999)
+        .contains(&year)
+        .then(|| format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"))
+}
+
 /// A string or a number that the contract gives a name of its own.
 macro_rules! newtype {
     ($(#[$meta:meta])* pub struct $name:ident($inner:ty);) => {

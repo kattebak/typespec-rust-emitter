@@ -1,6 +1,6 @@
 use super::commands::COMMANDS;
 use super::http::{Call, Client, Error, Form, Reply};
-use super::runtime::{is_control, visible};
+use super::runtime::{date, is_control, visible};
 use clap::builder::{BoolValueParser, PossibleValue, PossibleValuesParser};
 use clap::builder::{TypedValueParser, ValueParser};
 use clap::parser::ValueSource;
@@ -18,7 +18,7 @@ pub struct Command {
     /// Reads an answer with the types of the contract.
     pub read: fn(Reply) -> Result<(), Error<()>>,
     pub effect: Effect,
-    pub permission: Option<&'static str>,
+    pub permissions: &'static [&'static str],
     pub arguments: &'static [Argument],
     /// The parameter and the field of the answer that hold the token of the next page. Only
     /// an operation that changes nothing has them, because each page sends it again.
@@ -28,8 +28,17 @@ pub struct Command {
     /// The field that holds the items. Without one the list is the whole answer.
     pub items: Option<&'static str>,
     pub columns: &'static [&'static str],
-    /// The fields that count what the server didn't do, each with the statuses of its answer.
-    pub failures: &'static [((u16, u16), &'static str)],
+    pub failures: &'static [Failures],
+    /// Where its answers have times, each with the statuses of its answer.
+    pub times: &'static [((u16, u16), &'static Times)],
+}
+
+/// What counts or lists what the server didn't do, in the answers with these statuses.
+pub struct Failures {
+    pub statuses: (u16, u16),
+    pub name: &'static str,
+    /// Whether it is the whole body, and not a field of it.
+    pub is_body: bool,
 }
 
 /// What an operation does on the server.
@@ -37,8 +46,81 @@ pub struct Command {
 pub enum Effect {
     Read,
     Change,
-    /// Needs a yes, also when the contract doesn't say what the operation does.
+    /// Needs a yes, also when the contract doesn't say what the operation does. A field that
+    /// is harmless can make it unnecessary.
     Destroy,
+}
+
+/// Where a value of the contract has numbers that are times.
+pub enum Times {
+    /// The number is a time since 1970. The text is the word for 0, where that isn't one.
+    Seconds(Option<&'static str>),
+    Milliseconds(Option<&'static str>),
+    /// Every item of a list, or every value of an object with names of any kind.
+    Each(&'static Times),
+    Fields(&'static [(&'static str, &'static Times)]),
+    /// The field that tells the variants of a union apart, and its values as JSON.
+    Variants(
+        &'static str,
+        &'static [(&'static [&'static str], &'static Times)],
+    ),
+}
+
+impl Times {
+    /// Puts dates where the numbers are. What isn't a time stays as it is.
+    fn write_dates(&self, value: &mut Value) {
+        match (self, value) {
+            (Self::Seconds(zero), value) => write_date(value, 1.0, *zero),
+            (Self::Milliseconds(zero), value) => write_date(value, 1000.0, *zero),
+            (Self::Each(times), Value::Array(items)) => {
+                items.iter_mut().for_each(|item| times.write_dates(item));
+            }
+            (Self::Each(times), Value::Object(fields)) => {
+                fields
+                    .values_mut()
+                    .for_each(|value| times.write_dates(value));
+            }
+            (Self::Fields(all), Value::Object(fields)) => {
+                for (name, times) in *all {
+                    if let Some(value) = fields.get_mut(*name) {
+                        times.write_dates(value);
+                    }
+                }
+            }
+            (Self::Variants(tag, variants), value) => {
+                let tag = value.get(tag).map(Value::to_string).unwrap_or_default();
+                for (tags, times) in *variants {
+                    if tags.contains(&tag.as_str()) {
+                        times.write_dates(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Puts dates in the details of a refusal, which a person sees too.
+fn dated(mut error: Error<()>, times: Option<&Times>) -> Error<()> {
+    if let (Error::Refused { reply, .. }, Some(times)) = (&mut error, times) {
+        let mut answer = reply.json().unwrap_or_default();
+        times.write_dates(&mut answer);
+        reply.text = answer.to_string();
+    }
+    error
+}
+
+fn write_date(value: &mut Value, per_second: f64, zero: Option<&str>) {
+    let Some(number) = value.as_f64() else {
+        return;
+    };
+    let text = match zero {
+        Some(word) if number == 0.0 => Some(word.to_owned()),
+        _ => date((number / per_second).floor() as i64),
+    };
+    if let Some(text) = text {
+        *value = text.into();
+    }
 }
 
 pub struct Argument {
@@ -55,6 +137,9 @@ pub struct Argument {
     pub fallback: Option<&'static str>,
     /// The argument that sends `null`.
     pub cleared_by: Option<&'static str>,
+    /// The values, as JSON, with which the operation erases or sends nothing, and whether
+    /// that goes for no value too.
+    pub harmless: Option<(&'static [&'static str], bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,8 +227,13 @@ impl Command {
         if self.effect == Effect::Destroy {
             command = command.arg(flag("yes", "Go on without a question"));
         }
-        if let Some(permission) = self.permission {
-            command = command.after_help(format!("Needs the permission {permission}."));
+        match self.permissions {
+            [] => {}
+            [one] => command = command.after_help(format!("Needs the permission {one}.")),
+            [others @ .., last] => {
+                let others = others.join(", ");
+                command = command.after_help(format!("Needs the permissions {others} and {last}."));
+            }
         }
         let json = match self.page {
             Some(_) => "Print what the server sent, unchanged, one answer for each page",
@@ -175,7 +265,8 @@ impl Command {
         let mut fields = self.fields(matches).map_err(Error::Invalid)?;
         (self.check)(&fields).map_err(|error| Error::Invalid(error.to_string()))?;
         self.check_limits(&fields).map_err(Error::Invalid)?;
-        if self.effect == Effect::Destroy && !matches.get_flag("yes") {
+        let can_harm = self.effect == Effect::Destroy && !self.is_harmless(&fields);
+        if can_harm && !matches.get_flag("yes") {
             self.confirm()?;
         }
         let is_json = matches.get_flag("json");
@@ -187,13 +278,22 @@ impl Command {
                 let token = answer.as_ref()?.get(field)?.as_str()?;
                 (!token.is_empty()).then(|| (parameter, token.to_owned()))
             });
-            let failures = self.failures(reply.form(), answer.as_ref());
+            let form = reply.form();
+            let failures = self.failures(form, answer.as_ref());
+            let times = self.times(form);
             let text = reply.text.clone();
-            let read = (self.read)(reply);
+            let read = (self.read)(reply).map_err(|error| dated(error, times));
             let printed = match answer {
                 _ if is_json => print_unchanged(&text),
                 _ if read.is_err() => Ok(()),
-                Some(answer) => print(&listing.page(self, answer, next.is_none())),
+                Some(mut answer) => {
+                    if let Some(times) = times {
+                        times.write_dates(&mut answer);
+                    }
+                    // A failure ends the command, so what lists it has to show now.
+                    let is_last = next.is_none() || failures.is_err();
+                    print(&listing.page(self, answer, is_last))
+                }
                 None => print(&lines(&text, "")),
             };
             read.and(failures).and(printed)?;
@@ -205,27 +305,69 @@ impl Command {
     }
 
     fn failures(&self, form: Option<&Form>, answer: Option<&Value>) -> Result<(), Error<()>> {
-        let is_failure = |count: &&Value| **count != 0;
-        let count = |(statuses, name): &(_, &'static str)| {
-            form.filter(|form| form.statuses == *statuses)?;
-            Some((*name, answer?.get(name).filter(is_failure)?))
+        let failure = |own: &Failures| {
+            form.filter(|form| form.statuses == own.statuses)?;
+            let name = own.name;
+            let found = match own.is_body {
+                true => answer?,
+                false => answer?.get(name)?,
+            };
+            match found {
+                Value::Array(items) if items.is_empty() => None,
+                Value::Array(items) => Some(format!("{name} has {}", items.len())),
+                count if *count == 0 => None,
+                count => Some(format!("{name} is {}", shown(count))),
+            }
         };
-        match self.failures.iter().find_map(count) {
-            Some((name, count)) => Err(Error::Incomplete(format!("{name} is {}", shown(count)))),
+        match self.failures.iter().find_map(failure) {
+            Some(reason) => Err(Error::Incomplete(reason)),
             None => Ok(()),
+        }
+    }
+
+    fn times(&self, form: Option<&Form>) -> Option<&'static Times> {
+        let statuses = form?.statuses;
+        let found = self.times.iter().find(|(own, _)| *own == statuses);
+        found.map(|(_, times)| *times)
+    }
+
+    /// Whether every field that can make the operation erase or send says that it doesn't.
+    fn is_harmless(&self, fields: &Value) -> bool {
+        let mut marked = self.arguments.iter().filter_map(|argument| {
+            let (values, is_when_absent) = argument.harmless?;
+            Some(match self.sent(argument, fields) {
+                Some(value) => {
+                    let text = value.to_string();
+                    // The contract writes 1.0 as 1.
+                    let whole = text.strip_suffix(".0").unwrap_or(&text);
+                    values.contains(&text.as_str()) || values.contains(&whole)
+                }
+                None => is_when_absent,
+            })
+        });
+        // Without any, nothing says so.
+        marked
+            .next()
+            .is_some_and(|first| first && marked.all(|own| own))
+    }
+
+    /// What the request has for an argument, also when it comes from `--input`.
+    fn sent<'a>(&self, argument: &Argument, fields: &'a Value) -> Option<&'a Value> {
+        let parent = match (argument.place, self.call.body) {
+            (Place::Body, Some((body, _))) => fields.get(body)?,
+            _ => fields,
+        };
+        match argument.field {
+            Some(field) => parent.get(field),
+            None => Some(parent),
         }
     }
 
     /// Holds a value from `--input` to the same limits as one from an argument.
     fn check_limits(&self, fields: &Value) -> Result<(), String> {
         for argument in self.arguments {
-            let parent = match (argument.place, self.call.body) {
-                (Place::Body, Some((body, _))) => &fields[body],
-                _ => fields,
-            };
-            let value = match argument.field {
-                Some(field) => &parent[field],
-                None => parent,
+            let Some(value) = self.sent(argument, fields) else {
+                continue;
             };
             argument
                 .check(value)
@@ -480,7 +622,12 @@ impl Listing {
             return block(&answer, "");
         }
         let found = match command.items {
-            Some(name) => answer.as_object_mut().and_then(|rest| rest.remove(name)),
+            Some(name) => answer.as_object_mut().and_then(|rest| {
+                let items = rest.get_mut(name).map(Value::take);
+                // `remove` would put the last field in its place.
+                rest.retain(|field, _| field != name);
+                items
+            }),
             None => Some(answer.take()),
         };
         let items = match found {

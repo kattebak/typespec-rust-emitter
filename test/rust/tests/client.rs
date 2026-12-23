@@ -246,24 +246,62 @@ async fn a_path_never_ends_up_in_another_part_of_the_address() {
     );
 }
 
+const BUSY: (&str, &str) = (
+    "429 Too Many Requests\r\nretry-after: 0",
+    r#"{"code":"busy","message":"Too busy"}"#,
+);
+
+/// With the clock paused, waiting takes no time and is still counted.
+#[tokio::test(start_paused = true)]
+async fn a_busy_server_gets_the_same_question_ten_times_at_most() {
+    let list = ListLabels {
+        account_id: id("a"),
+        continuation_token: None,
+    };
+    let done = ("200 OK", r#"{"items":[]}"#);
+    let server = Server::new(&[BUSY, ("429 Busy\r\nretry-after: 100", ""), done]);
+    let start = tokio::time::Instant::now();
+    let client = Client::new(&server.address, None);
+    client.send(&list).await.unwrap();
+    assert_eq!(start.elapsed().as_secs(), 1 + 100);
+    let requests = server.requests();
+    assert_eq!(requests[0], requests[2]);
+
+    let server = Server::new(&[BUSY; 10]);
+    let start = tokio::time::Instant::now();
+    let client = Client::new(&server.address, None);
+    let error = client.send(&list).await.unwrap_err();
+    assert_eq!(error.to_string(), "Too busy (busy)");
+    let waited = 1 + 2 + 4 + 8 + 16 + 32 + 60 + 60 + 60;
+    assert_eq!(start.elapsed().as_secs(), waited);
+    server.requests();
+}
+
+/// The test ends only when the server got one request, and a second one would get no answer.
 #[tokio::test]
-async fn a_busy_server_gets_the_same_request_again() {
-    let server = Server::new(&[
-        ("429 Too Many Requests\r\nretry-after: 0", ""),
-        ("204 No Content", ""),
-    ]);
+async fn a_change_is_never_sent_twice() {
     let tag = SendTag {
         body: Tag {
             id: "7".to_owned(),
             text: "x".to_owned(),
         },
     };
-    ExampleClient::new(&server.address, None)
-        .send(&tag)
-        .await
-        .unwrap();
-    let requests = server.requests();
-    assert_eq!(requests[0], requests[1]);
+    for (answer, sentence) in [
+        (BUSY, "Too busy (busy)"),
+        (
+            ("503 Service Unavailable\r\nretry-after: 0", ""),
+            "The server answered with status 503\n(operation Pets_tag, correlation id none)",
+        ),
+    ] {
+        let server = Server::new(&[answer]);
+        let client = ExampleClient::new(&server.address, None);
+        let error = client.send(&tag).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("{sentence}\nThe server may have done it. Look before you try again.")
+        );
+        server.requests();
+    }
 }
 
 #[tokio::test]

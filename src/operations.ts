@@ -1,5 +1,11 @@
 import { STATUS_CODES } from "node:http";
-import { getDoc, isErrorModel, type Program } from "@typespec/compiler";
+import { getToolEffect } from "@kattebak/typespec-mcp-emitter";
+import {
+	getDoc,
+	isErrorModel,
+	type Program,
+	type Type,
+} from "@typespec/compiler";
 import {
 	getAllHttpServices,
 	type HttpOperation,
@@ -13,6 +19,8 @@ import { claimName, toPascalCase, toTypeName } from "./names.js";
 import {
 	type Declaration,
 	type Field,
+	fieldsOf,
+	hasMark,
 	type Payload,
 	type TypeRef,
 	TypeResolver,
@@ -32,12 +40,17 @@ export interface Answer extends Payload {
 	range: { start: number; end: number };
 	name: string;
 	isRefusal: boolean;
+	source: HttpOperationResponse;
 }
+
+/** What an operation does on the server. `Destroy` can be impossible to undo. */
+export type Effect = "Read" | "Change" | "Destroy";
 
 export interface Operation {
 	/** The operation id of the OpenAPI emitter, which servers put in their logs. */
 	id: string;
 	http: HttpOperation;
+	effect: Effect;
 	/** The struct of its parameters and its body. */
 	request: Declaration;
 	parameters: Parameter[];
@@ -49,6 +62,10 @@ export interface Contract {
 	/** Every type the operations send or answer, by Rust name. */
 	types: Declaration[];
 	operations: Operation[];
+	/** The places with a @unixTime that the types know. */
+	times: ReadonlySet<object>;
+	/** What an answer has as one value without a time. */
+	flat: ReadonlySet<Type>;
 }
 
 export function resolveContract(program: Program): Contract {
@@ -62,7 +79,8 @@ export function resolveContract(program: Program): Contract {
 		const prefix = isShared ? `${http.container.name} ` : "";
 		return resolveOperation(program, resolver, http, prefix + name);
 	});
-	return { types: resolver.declarations(), operations };
+	const { times, flat } = resolver;
+	return { types: resolver.declarations(), operations, times, flat };
 }
 
 function resolveOperation(
@@ -89,6 +107,7 @@ function resolveOperation(
 
 	const { body } = http.parameters;
 	const type = resolver.body(body, visibility, { owner, member: "Body" });
+	const effect = resolveEffect(program, http, fields, type);
 	const taken = new Set(fields.map((field) => field.name));
 	const field = claimName("body", taken, "Value");
 	if (type) {
@@ -108,6 +127,7 @@ function resolveOperation(
 	return {
 		id: resolveOperationId(program, operation),
 		http,
+		effect,
 		request: {
 			name: toTypeName(name),
 			doc: getDoc(program, operation),
@@ -119,6 +139,22 @@ function resolveOperation(
 		body: body && type && { field, contentType: body.contentTypes[0], type },
 		answers,
 	};
+}
+
+/**
+ * What the contract says it does. Without a mark, only a GET or a HEAD is sure to do no
+ * harm. A field with a @harmlessWhen says that any other value does some.
+ */
+function resolveEffect(
+	program: Program,
+	{ operation, verb }: HttpOperation,
+	fields: Field[],
+	body: TypeRef | undefined,
+): Effect {
+	const known = [...fields, ...fieldsOf(body)];
+	if (known.some((field) => hasMark(field, "@harmlessWhen"))) return "Destroy";
+	const isGet = verb === "get" || verb === "head";
+	return getToolEffect(program, operation) ?? (isGet ? "Read" : "Destroy");
 }
 
 function resolveParameter(
@@ -198,6 +234,7 @@ function resolveAnswer(
 		range: statusRange(statusCodes, isRefusal),
 		name: statusName(statusCodes),
 		isRefusal,
+		source: response,
 	};
 }
 
@@ -228,7 +265,14 @@ function isSame(a: TypeRef | undefined, b: TypeRef | undefined): boolean {
 	if (a?.kind === "declared" && b?.kind === "declared") {
 		return a.declaration === b.declaration;
 	}
-	if (a?.kind === "builtin" && b?.kind === "builtin") return a.name === b.name;
+	if (a?.kind === "builtin" && b?.kind === "builtin") {
+		const [one, other] = [a.time, b.time];
+		return (
+			a.name === b.name &&
+			one?.unit === other?.unit &&
+			one?.zero === other?.zero
+		);
+	}
 	return a === b;
 }
 

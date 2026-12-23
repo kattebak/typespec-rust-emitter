@@ -29,15 +29,15 @@ import {
 	type MetadataInfo,
 	Visibility,
 } from "@typespec/http";
-import { reportDiagnostic } from "./lib.js";
+import { reportDiagnostic, stateKeys, type UnixTime } from "./lib.js";
 import { toPascalCase, toTypeName } from "./names.js";
 
 export type TypeRef =
-	| { kind: "builtin"; name: string }
+	| { kind: "builtin"; name: string; time?: UnixTime }
 	| { kind: "option"; of: TypeRef }
 	| { kind: "list"; of: TypeRef }
 	| { kind: "map"; of: TypeRef }
-	| { kind: "declared"; declaration: Declaration };
+	| { kind: "declared"; declaration: Declaration; time?: UnixTime };
 
 export interface Field {
 	name: string;
@@ -135,6 +135,60 @@ function exactNumber(number: Numeric): number {
 	return number.asNumber() ?? Number.NaN;
 }
 
+/** The fields of a struct, and nothing for any other type. */
+export function fieldsOf(type: TypeRef | undefined): Field[] {
+	const shape = type?.kind === "declared" ? type.declaration.shape : undefined;
+	return shape?.kind === "struct" ? shape.fields : [];
+}
+
+/** Whether the compiler has this mark on the property that a field comes from. */
+export function hasMark({ source }: Pick<Field, "source">, mark: Mark) {
+	return Boolean(source && findMark(source, mark));
+}
+
+export type Mark =
+	| "@continuationToken"
+	| "@failureCount"
+	| "@harmlessWhen"
+	| "@pageItems"
+	| "@unixTime";
+
+export function findMark(source: ModelProperty | Scalar, mark: Mark) {
+	return source.decorators.find(({ definition }) => definition?.name === mark);
+}
+
+/** The place of a mark in the contract, which every copy of the property shares. */
+export function placeOf(
+	source: ModelProperty | Scalar,
+	mark: Mark,
+): object | undefined {
+	const found = findMark(source, mark);
+	return found && (found.node ?? source);
+}
+
+/** Whether the type is one value that says nothing about a time. */
+function isFlat(type: TypeRef): boolean {
+	if (type.kind === "option") return isFlat(type.of);
+	if (type.kind === "builtin") return !type.time;
+	if (type.kind !== "declared" || type.time) return false;
+	const { kind } = type.declaration.shape;
+	return kind === "enum" || kind === "newtype";
+}
+
+/** The Rust type of a plain value, whatever the contract calls it. */
+export function baseName(type: TypeRef): string | undefined {
+	if (type.kind === "builtin") return type.name;
+	if (type.kind !== "declared") return undefined;
+	const { shape } = type.declaration;
+	if (shape.kind === "newtype") return shape.of;
+	if (shape.kind !== "enum") return undefined;
+	return shape.of === "string" ? "String" : "i64";
+}
+
+export function isNumber(type: TypeRef): boolean {
+	return /^[iuf]\d/.test(baseName(type) ?? "");
+}
+
 /** What an answer holds. */
 export interface Payload {
 	/** Absent when the answer is only a status. */
@@ -156,6 +210,13 @@ export class TypeResolver {
 	readonly #program: Program;
 	readonly #metadata: MetadataInfo;
 	readonly #declared = new Map<Type, Map<Visibility, Declared>>();
+	/** The places with a @unixTime that a Rust type came to know. */
+	readonly times = new Set<object>();
+	/**
+	 * What an answer has as one value without a time, such as a union that became JSON. Of
+	 * a mark that is deeper in the contract nothing is left.
+	 */
+	readonly flat = new Set<Type>();
 
 	constructor(program: Program) {
 		this.#program = program;
@@ -238,11 +299,10 @@ export class TypeResolver {
 		}
 		// An explicit body holds its @path or @header properties too, like an item.
 		const annotated = body.isExplicit && body.containsMetadataAnnotations;
-		return this.reference(
-			body.type,
-			annotated ? visibility | Visibility.Item : visibility,
-			place,
-		);
+		const form = annotated ? visibility | Visibility.Item : visibility;
+		return body.property
+			? this.property(body.property, form, place)
+			: this.reference(body.type, form, place);
 	}
 
 	property(
@@ -251,13 +311,56 @@ export class TypeResolver {
 		place: Place,
 	): TypeRef {
 		const encoded = getEncode(this.#program, property);
-		return this.reference(encoded?.type ?? property.type, visibility, place);
+		const type = encoded?.type ?? property.type;
+		const found = this.#timed(
+			property,
+			this.reference(type, visibility, place),
+		);
+		return this.#noteFlat(property, visibility, found);
+	}
+
+	#noteFlat(source: Type, visibility: Visibility, type: TypeRef): TypeRef {
+		if (visibility & Visibility.Read && isFlat(type)) this.flat.add(source);
+		return type;
+	}
+
+	/** Gives the numbers in a type the time that the property or the scalar says they are. */
+	#timed(source: ModelProperty | Scalar, type: TypeRef): TypeRef {
+		const time = this.#time(source);
+		if (!time) return type;
+		if (type.kind === "builtin" || type.kind === "declared") {
+			if (isNumber(type)) return { ...type, time };
+			reportDiagnostic(this.#program, {
+				code: "invalid-unix-time",
+				format: { name: source.name },
+				target: source,
+			});
+			return type;
+		}
+		return { ...type, of: this.#timed(source, type.of) };
+	}
+
+	#time(source: ModelProperty | Scalar): UnixTime | undefined {
+		const mark = this.#program.stateMap(stateKeys.unixTime).get(source);
+		if (mark) {
+			this.times.add(placeOf(source, "@unixTime") ?? source);
+			return mark;
+		}
+		const encoding = getEncode(this.#program, source)?.encoding;
+		if (encoding === "unixTimestamp") return { unit: "seconds" };
+		const base = source.kind === "Scalar" ? source.baseScalar : undefined;
+		return base && this.#time(base);
 	}
 
 	reference(type: Type, visibility: Visibility, place: Place): TypeRef {
+		const found = this.#resolve(type, visibility, place);
+		return this.#noteFlat(type, visibility, found);
+	}
+
+	#resolve(type: Type, visibility: Visibility, place: Place): TypeRef {
 		switch (type.kind) {
 			case "Scalar":
-				return this.#scalar(type, place);
+				return this.#timed(type, this.#scalar(type, place));
 			case "Enum":
 				return this.#literals([{ type }], type, place);
 			case "EnumMember":

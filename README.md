@@ -7,7 +7,7 @@ A TypeSpec emitter that writes a Rust client and a command line for an HTTP serv
 The package is a file on a [GitHub release](https://github.com/kattebak/typespec-rust-emitter/releases), and npm installs it by its address:
 
 ```sh
-npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.1.1/kattebak-typespec-rust-emitter-0.1.1.tgz
+npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.2.0/kattebak-typespec-rust-emitter-0.2.0.tgz
 ```
 
 ```yaml
@@ -78,11 +78,24 @@ async fn main() -> ExitCode {
 
 **Output.** An answer prints as `name: value` lines, and a list with `@commandColumns` as a table. A list with a `@continuationToken` prints every page, as it comes in, when the operation only reads. Any other operation is sent once, and takes the token as an argument. Control characters show as their code, such as `\u{1b}`.
 
+**Times.** Where the contract has a time as a number, a person sees a date in UTC, such as `2026-12-23T09:17:52Z`. `@encode("unixTimestamp", int64)` says that a number is one, and so does `@unixTime`. The details of a refusal have dates too. `--json` keeps the number.
+
 `--json` prints the text the server sent, unchanged. Each page is an answer of its own. The types still read it, so the exit code is the same with and without `--json`.
 
 **Questions.** A `GET` or a `HEAD` runs at once. Every other operation asks first, until the contract says with `@toolEffect` that it is harmless. Without a terminal it refuses, unless it gets `--yes`.
 
-**Exit codes.** 0 only for an answer that the contract has, 2 for wrong use, and 1 for anything else. A program that stops reading early, such as `head`, is no error for a command that reads. After a change it is, so that a lost result shows.
+Some operations erase or send only when a field says so. With `@harmlessWhen` on that field the command asks only then:
+
+```typespec
+model DeleteInput {
+  ids: string[];
+  @harmlessWhen(false) permanent?: boolean = false;
+}
+```
+
+It asks unless every field with the mark has a value from its mark, also when the value comes from `--input`. The command compares every digit of a number. A field that isn't there counts as its default in the contract. Without a default the contract doesn't say what the server does, so the command asks. It also asks when the field is missing from the body of a `PATCH`, because there it keeps the value it had.
+
+**Exit codes.** 0 only for an answer that the contract has, 2 for wrong use, and 1 for anything else, also when a `@failureCount` says that a part wasn't done. A page with such failures is the last one, and shows them. A program that stops reading early, such as `head`, is no error for a command that reads. After a change it is, so that a lost result shows.
 
 ### Marks in the contract
 
@@ -101,14 +114,17 @@ using TypeSpec.OpenAPI;
 op listMailboxes(): MailboxList;
 ```
 
-| Mark                         | Effect                                                                                                                                                                                                                        |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@commandName("a b")`        | Replaces the derived name.                                                                                                                                                                                                    |
-| `@commandColumns("a", "b")`  | Prints the items of a list as a table of these fields.                                                                                                                                                                        |
-| `@toolEffect(ToolEffect...)` | `Read` and `Change` run at once, and `Destroy` asks first. Without a mark, a `GET` or a `HEAD` counts as `Read` and the rest as `Destroy`. An operation that sends mail needs `Destroy` too, because nobody can take it back. |
-| `@failureCount`              | On the field of an answer that counts what the server didn't do. The command ends with 1 unless it is 0. The field has to be a whole number, and can't be optional.                                                           |
-| `@notTool("reason")`         | Leaves the operation out of the commands. The client keeps it.                                                                                                                                                                |
-| An OpenAPI extension         | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds.                                                                                                          |
+| Mark                                 | Effect                                                                                                                                                                                                                              |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@commandName("a b")`                | Replaces the derived name.                                                                                                                                                                                                          |
+| `@commandColumns("a", "b")`          | Prints the items of a list as a table of these fields.                                                                                                                                                                              |
+| `@toolEffect(ToolEffect...)`         | `Read` and `Change` run at once, and `Destroy` asks first. Without a mark, a `GET` or a `HEAD` counts as `Read` and the rest as `Destroy`. An operation that sends mail needs `Destroy` too, because nobody can take it back.       |
+| `@harmlessWhen(value, ...)`          | On a parameter or a field of the body: the values with which the operation erases or sends nothing. See above. With this mark an operation counts as `Destroy`, whatever its `@toolEffect` is.                                      |
+| `@unixTime("milliseconds", "never")` | On a number, or a scalar that is one: it is a time since 1970, in `"seconds"` or `"milliseconds"`. The second value is optional. It is the word for 0, where that isn't a time.                                                     |
+| `@failureCount`                      | On the body of an answer, or a field of it, that counts or lists what the server didn't do. The command prints the answer, and ends with 1 unless that is 0 or empty. It has to be a whole number or a list, and can't be optional. |
+| `@notCommand("reason")`              | Leaves the operation out of the commands, or every operation of an interface or a namespace. An interface that extends one with the mark has it too. The client keeps it, and so do other generators.                               |
+| `@notTool("reason")`                 | The same, for the tools of typespec-mcp-emitter as well.                                                                                                                                                                            |
+| An OpenAPI extension                 | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds. More of them are a list, or have a space between, as in the `scope` of OAuth.                                  |
 
 All of them are optional. `@toolEffect` and `@notTool` are those of [typespec-mcp-emitter](https://github.com/kattebak/typespec-mcp-emitter).
 
@@ -135,7 +151,9 @@ match client.send(&DeleteMessages { body }).await {
 
 An answer counts only when its status, its content type and whether it has a body are what the contract declares, and its type can read it. A charset counts when the contract declares one. An empty text is no body. `http::read` holds every answer to this, for the client and for the commands, with and without `--json`.
 
-Nothing is sent twice, with one exception. After a 429 with `Retry-After` in seconds, the server did nothing yet, so the client says so, waits that long and goes on.
+Only an operation that reads is ever sent again: a `GET` or a `HEAD`, or one with `@toolEffect(ToolEffect.Read)`. After a 429 with `Retry-After` in seconds the client says that the server is busy, waits and tries again, ten times in all. It waits as long as the server asks, and at least 1, 2, 4 and so on up to 60 seconds. After the last try you get the refusal.
+
+A change is sent once. A 429 doesn't prove that the server did nothing, and neither does a 500, so the text of both warns that the change may have been made.
 
 A 404 from an operation that has none in the contract means that the server is older than the program, and the text says so. Where the contract does have a 404, the two look the same, and the server's own sentence is shown.
 
@@ -165,20 +183,25 @@ A field the contract doesn't have is skipped. A known kind with a missing field 
 
 ## Diagnostics
 
-| Code                     | Severity | Cause                                                                                          |
-| ------------------------ | -------- | ---------------------------------------------------------------------------------------------- |
-| `duplicate-command-name` | error    | Two operations would be the same command. Give one of them a `@commandName`.                   |
-| `duplicate-type-name`    | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                    |
-| `invalid-command-name`   | error    | A `@commandName` isn't lowercase words with one space between them.                            |
-| `invalid-failure-count`  | error    | A field with `@failureCount` is optional or isn't a whole number.                              |
-| `unknown-command-column` | error    | The items of the answer don't have a field from `@commandColumns`, or there is no list.        |
-| `unsupported-type`       | error    | The emitter can't write a type that is right for every value. See below.                       |
-| `untagged-union`         | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`. |
+| Code                       | Severity | Cause                                                                                                         |
+| -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
+| `duplicate-command-name`   | error    | Two operations would be the same command. Give one of them a `@commandName`.                                  |
+| `duplicate-type-name`      | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                                   |
+| `invalid-command-name`     | error    | A `@commandName` isn't lowercase words with one space between them.                                           |
+| `empty-not-command-reason` | error    | A `@notCommand` has no reason.                                                                                |
+| `invalid-failure-count`    | error    | Something with `@failureCount` is optional, or is neither a whole number nor a list.                          |
+| `invalid-unix-time`        | error    | Something with `@unixTime` isn't a number in JSON.                                                            |
+| `misplaced-mark`           | error    | A command can reach a `@harmlessWhen`, a `@failureCount` or a `@unixTime`, and can't use it there. See below. |
+| `unknown-command-column`   | error    | The items of the answer don't have a field from `@commandColumns`, or there is no list.                       |
+| `unsupported-type`         | error    | The emitter can't write a type that is right for every value. See below.                                      |
+| `untagged-union`           | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`.                |
+
+No mark gets lost without a word. The emitter compares every mark that a command can reach in the contract with the marks the command uses, and one that is left over is `misplaced-mark`. A `@harmlessWhen` has to be on a parameter or a field of the body itself, and a `@failureCount` on the body of an answer or a field of it. A `@unixTime` can be anywhere in an answer, but not in a union that became JSON. A field that replaces one of a base model needs the mark itself. The marks of an operation that isn't a command don't count, and neither does a `@failureCount` in a refusal or a `@unixTime` in a request.
 
 These are `unsupported-type`:
 
 - Numbers without a size: `decimal`, `numeric`, `integer` and `float`. Use `int32`, `int64` or `float64`.
-- `true` or `false` as a type, and a number JavaScript can't hold exactly.
+- `true` or `false` as a type, and a number JavaScript can't hold exactly. As a default or in a `@harmlessWhen` such a number is fine, but not inside a list or a structure.
 - `@discriminated` unions, and `@discriminator` on a model that others extend. A plain union of models works.
 - A model with fields of any name next to its own, such as `...Record<int32>`, or a model that is or extends a `Record`. A plain `Record<int32>` works.
 - A body that is neither JSON nor text, such as an image or a form.
