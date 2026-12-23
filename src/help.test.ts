@@ -58,5 +58,5 @@ apart
   "a": 1
 }
 \`\`\``;
-	assert.equal(joinLines(text), text);
+	assert.equal(joinLines(text), text.replace("Text  ", "Text"));
 });

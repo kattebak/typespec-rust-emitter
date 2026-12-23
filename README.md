@@ -7,7 +7,7 @@ A TypeSpec emitter that writes a Rust client and a command line for an HTTP serv
 The package is a file on a [GitHub release](https://github.com/kattebak/typespec-rust-emitter/releases), and npm installs it by its address:
 
 ```sh
-npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.2.0/kattebak-typespec-rust-emitter-0.2.0.tgz
+npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.3.0/kattebak-typespec-rust-emitter-0.3.0.tgz
 ```
 
 ```yaml
@@ -70,13 +70,15 @@ async fn main() -> ExitCode {
 
 **Arguments.** What is in the path comes first, by position. Everything else has a name, also each field of the body.
 
-- A list takes more values: `--ids a b`.
-- A structure takes JSON.
+- A list takes more values: `--ids a b`. In a body, `--empty-ids` sends a list without values. The help says what happens without either one: in a `PATCH` the list stays as it is, and otherwise no list is sent. A list with a `@minItems` above 0 has no such argument.
+- A structure takes JSON, and so does a list of them, where `[]` is the empty one.
 - A field that can be `null` also has `--no-<name>`.
 - A `@secret` takes a file, `--password-file`, so that it stays out of the list of processes. `-` is standard input.
 - `--input` takes the whole body from a JSON file, and other arguments replace its fields. The same limits hold for both.
 
-**Output.** An answer prints as `name: value` lines, and a list with `@commandColumns` as a table. A list with a `@continuationToken` prints every page, as it comes in, when the operation only reads. Any other operation is sent once, and takes the token as an argument. Control characters show as their code, such as `\u{1b}`.
+**Help.** The text is the `@doc` of the contract. The lines of one paragraph are joined, and paragraphs, lists and code stay as they are.
+
+**Output.** An answer prints as `name: value` lines, and a list with `@commandColumns` as a table, with `ACCOUNT ID` above `accountId`. A list with a `@continuationToken` prints every page, as it comes in, when the operation only reads. Any other operation is sent once, and takes the token as an argument. Control characters show as their code, such as `\u{1b}`.
 
 **Times.** Where the contract has a time as a number, a person sees a date in UTC, such as `2026-12-23T09:17:52Z`. `@encode("unixTimestamp", int64)` says that a number is one, and so does `@unixTime`. The details of a refusal have dates too. `--json` keeps the number.
 
@@ -142,12 +144,14 @@ match client.send(&DeleteMessages { body }).await {
 }
 ```
 
-| `Error`      | When                                                                                                                                                 |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Invalid`    | The values can't make a request. Nothing was sent.                                                                                                   |
-| `Lost`       | The server can't be reached, or its answer never came. The text warns when the server may have made the change.                                      |
-| `Refused`    | The server said no, or gave a status the contract doesn't have. `refusal` has a variant for each status in the contract.                             |
-| `Unreadable` | The answer isn't what the contract declares. The text names the operation and the `x-correlation-id` of the answer, so that the server can be fixed. |
+| `Error`      | When                                                                                                                             |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `Invalid`    | The values can't make a request. Nothing was sent.                                                                               |
+| `Lost`       | The server can't be reached, or its answer never came. The text warns when the server may have made the change.                  |
+| `Refused`    | The server said no, or gave a status the contract doesn't have. `refusal` has a variant for each status in the contract.         |
+| `Unreadable` | The answer isn't what the contract declares. The text has the `x-correlation-id` of the answer, so that the server can be fixed. |
+
+The text of an error calls an operation by its command, such as `labels list`, or by its operation id when it isn't a command. `reply.call.operation` always has the id.
 
 An answer counts only when its status, its content type and whether it has a body are what the contract declares, and its type can read it. A charset counts when the contract declares one. An empty text is no body. `http::read` holds every answer to this, for the client and for the commands, with and without `--json`.
 
@@ -166,6 +170,7 @@ A 404 from an operation that has none in the contract means that the server is o
 | `scalar LabelId extends string`               | `struct LabelId(pub String)`, and the same for numbers                                                |
 | `enum Color`, `"red" \| "blue"`               | `enum Color { Red, Blue, Unknown(String) }`. An enum of whole numbers has `Unknown(i64)`              |
 | `kind: "cat"`                                 | An enum with one known value, named after the field: `CatKind::Cat`                                   |
+| More than one answer, or refusal              | An enum with a variant for each status, and a `Box` around a type of more than 200 bytes              |
 | A union of models that differ in one field    | `enum Animal { Cat(Box<Cat>), Dog(Box<Dog>), Unknown(serde_json::Value) }`                            |
 | `name?: string`                               | `Option<String>`, and `null` is an error                                                              |
 | `name: string \| null`                        | `Option<String>`, and JSON without the field is an error                                              |
