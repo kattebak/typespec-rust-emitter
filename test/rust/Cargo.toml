@@ -5,11 +5,18 @@ edition = "2021"
 publish = false
 
 [dependencies]
+clap = { version = "4", features = ["wrap_help"] }
+reqwest = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }
 
 [profile.dev]
 debug = false
+
+# clap checks the commands it gets only with these.
+[profile.release]
+debug-assertions = true

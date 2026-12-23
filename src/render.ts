@@ -16,7 +16,7 @@ export function renderTypes(declarations: Declaration[]): string {
 	return `${imports.join("\n")}\n\n${body}`;
 }
 
-function renderDeclaration(declaration: Declaration): string {
+export function renderDeclaration(declaration: Declaration): string {
 	const { name, doc, shape } = declaration;
 	switch (shape.kind) {
 		case "newtype": {
@@ -122,7 +122,7 @@ function renderAttribute(parts: string[]): string {
 }
 
 /** Writes a type, and boxes it where `owner` would otherwise hold itself. */
-function renderType(type: TypeRef, owner?: Declaration): string {
+export function renderType(type: TypeRef, owner?: Declaration): string {
 	switch (type.kind) {
 		case "builtin":
 			return type.name;
@@ -170,6 +170,7 @@ export function renderLiteral(value: Literal): string {
 	if (typeof value === "number") return String(value);
 	const characters = [...value].map((character) => {
 		if (character === '"' || character === "\\") return `\\${character}`;
+		if (character === "\n") return "\\n";
 		return /\p{C}/u.test(character)
 			? `\\u{${character.codePointAt(0)?.toString(16)}}`
 			: character;

@@ -9,6 +9,21 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// Text that a terminal only shows. A character that would move the cursor, change a
+/// colour or turn the reading direction becomes its code, such as `\u{1b}`.
+pub fn visible(text: &str) -> String {
+    let escape = |character: char| match is_control(character) {
+        true => character.escape_default().to_string(),
+        false => character.to_string(),
+    };
+    text.chars().map(escape).collect()
+}
+
+pub fn is_control(character: char) -> bool {
+    let turns_text = matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    character.is_control() || turns_text
+}
+
 /// A string or a number that the contract gives a name of its own.
 macro_rules! newtype {
     ($(#[$meta:meta])* pub struct $name:ident($inner:ty);) => {
@@ -198,6 +213,13 @@ macro_rules! tagged_union {
 fn serde_json_reads_a_float_exactly() {
     let float: f64 = serde_json::from_str("0.9999999999999999").unwrap();
     assert!(float < 1.0, "enable float_roundtrip of serde_json");
+}
+
+#[test]
+fn serde_json_keeps_the_order_of_fields() {
+    let json = r#"{"b":1,"a":2}"#;
+    let value: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(value.to_string(), json, "enable preserve_order of serde_json");
 }
 
 pub(super) use {integer_enum, newtype, string_enum, tagged_union};

@@ -1,0 +1,515 @@
+use super::commands::COMMANDS;
+use super::http::{Call, Client, Error, Reply};
+use super::runtime::{is_control, visible};
+use clap::builder::{BoolValueParser, PossibleValue, PossibleValuesParser};
+use clap::builder::{TypedValueParser, ValueParser};
+use clap::parser::ValueSource;
+use clap::{Arg, ArgAction, ArgMatches};
+use serde_json::{Map, Number, Value};
+use std::io::{ErrorKind, IsTerminal, Read, Write};
+
+/// An operation of the contract as a command.
+pub struct Command {
+    pub name: &'static [&'static str],
+    pub help: &'static str,
+    pub call: &'static Call,
+    /// Checks the fields of a request with the types of the contract.
+    pub check: fn(&Value) -> serde_json::Result<()>,
+    /// Reads an answer with the types of the contract.
+    pub read: fn(Reply) -> Result<(), Error<()>>,
+    pub is_destructive: bool,
+    pub permission: Option<&'static str>,
+    pub arguments: &'static [Argument],
+    /// The parameter and the field of the answer that hold the token of the next page.
+    pub page: Option<(&'static str, &'static str)>,
+    /// Whether the answer is a list.
+    pub is_list: bool,
+    /// The field that holds the items. Without one the list is the whole answer.
+    pub items: Option<&'static str>,
+    pub columns: &'static [&'static str],
+}
+
+pub struct Argument {
+    pub name: &'static str,
+    /// The field that gets the value. Without one the value is the whole body.
+    pub field: Option<&'static str>,
+    pub place: Place,
+    pub help: &'static str,
+    pub kind: Kind,
+    pub is_required: bool,
+    /// The least and the most values, for an argument that takes a list.
+    pub items: Option<(usize, usize)>,
+    /// What the command sends when the argument isn't there.
+    pub fallback: Option<&'static str>,
+    /// The argument that sends `null`.
+    pub cleared_by: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Path,
+    Parameter,
+    Body,
+}
+
+/// What an argument takes. The numbers are the lowest and the highest value or length.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Text(usize, usize),
+    Integer(i128, i128),
+    Float(f64, f64),
+    Boolean,
+    Choice(&'static [Choice]),
+    /// A text that stays out of the list of processes, so the argument is a file.
+    Secret,
+    Json,
+}
+
+/// A value and what it means.
+pub struct Choice(pub &'static str, pub &'static str);
+
+/// Every command of the contract, to add to a `clap::Command`.
+pub fn subcommands() -> Vec<clap::Command> {
+    subcommands_of(&[])
+}
+
+/// The command of the contract that was typed, and its arguments.
+pub fn find(mut matches: &ArgMatches) -> Option<(&'static Command, &ArgMatches)> {
+    let mut name = Vec::new();
+    while let Some((word, inner)) = matches.subcommand() {
+        name.push(word);
+        matches = inner;
+    }
+    let command = COMMANDS.iter().find(|command| command.name == name)?;
+    Some((command, matches))
+}
+
+fn subcommands_of(parent: &[&'static str]) -> Vec<clap::Command> {
+    let mut words: Vec<_> = COMMANDS
+        .iter()
+        .filter(|command| command.name.starts_with(parent))
+        .filter_map(|command| command.name.get(parent.len()).copied())
+        .collect();
+    words.dedup();
+    let build = |word| {
+        let name = [parent, &[word]].concat();
+        let inner = subcommands_of(&name);
+        let Some(own) = COMMANDS.iter().find(|command| command.name == name) else {
+            let words: Vec<_> = inner.iter().map(clap::Command::get_name).collect();
+            return clap::Command::new(word)
+                .about(words.join(", "))
+                .subcommand_required(true)
+                .arg_required_else_help(true)
+                .subcommands(inner);
+        };
+        own.build(word)
+            .args_conflicts_with_subcommands(true)
+            .subcommand_negates_reqs(true)
+            .subcommands(inner)
+    };
+    words.into_iter().map(build).collect()
+}
+
+fn flag(name: &'static str, help: &'static str) -> Arg {
+    let flag = Arg::new(name).long(name).action(ArgAction::SetTrue);
+    flag.help(help)
+}
+
+impl Command {
+    fn build(&self, word: &'static str) -> clap::Command {
+        let mut command = clap::Command::new(word)
+            .about(first_sentence(self.help))
+            .long_about(self.help)
+            .args(self.arguments.iter().flat_map(Argument::build));
+        if self.takes_input() {
+            let input = Arg::new("input").long("input").value_name("file");
+            command = command.arg(input.help(
+                "Take the body from a JSON file, or - for standard input. Other arguments replace its fields",
+            ));
+        }
+        if self.is_destructive {
+            command = command.arg(flag("yes", "Go on without a question"));
+        }
+        if let Some(permission) = self.permission {
+            command = command.after_help(format!("Needs the permission {permission}."));
+        }
+        command.arg(flag(
+            "json",
+            "Print what the server sent, unchanged. Each page is an answer of its own",
+        ))
+    }
+
+    fn takes_input(&self) -> bool {
+        self.call
+            .body
+            .is_some_and(|(_, content_type)| !content_type.starts_with("text/"))
+    }
+
+    /// Sends the operation and prints what the server answers, page after page.
+    pub async fn run(&self, client: &Client, matches: &ArgMatches) -> Result<(), Error<()>> {
+        match self.send(client, matches).await {
+            // The reader has seen enough, such as `head`.
+            Err(Error::Output(error)) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+            result => result,
+        }
+    }
+
+    async fn send(&self, client: &Client, matches: &ArgMatches) -> Result<(), Error<()>> {
+        let mut fields = self.fields(matches).map_err(Error::Invalid)?;
+        (self.check)(&fields).map_err(|error| Error::Invalid(error.to_string()))?;
+        if self.is_destructive && !matches.get_flag("yes") {
+            self.confirm()?;
+        }
+        let is_json = matches.get_flag("json");
+        let mut listing = Listing::default();
+        loop {
+            let reply = client.call(self.call, &fields).await?;
+            let answer: Option<Value> = reply.json().ok();
+            let next = self.page.and_then(|(parameter, field)| {
+                let token = answer.as_ref()?.get(field)?.as_str()?;
+                (!token.is_empty()).then(|| (parameter, token.to_owned()))
+            });
+            if is_json {
+                print_unchanged(&reply.text)?;
+                if reply.is_refusal() {
+                    let reply = Box::new(reply);
+                    return Err(Error::Refused { reply, refusal: () });
+                }
+            } else {
+                let text = reply.text.clone();
+                (self.read)(reply)?;
+                match answer {
+                    Some(answer) => print(&listing.page(self, answer, next.is_none()))?,
+                    None => print(&lines(&text, ""))?,
+                }
+            }
+            let Some((parameter, token)) = next else {
+                return Ok(());
+            };
+            fields[parameter] = token.into();
+        }
+    }
+
+    /// The fields of the request, by their names in the contract.
+    fn fields(&self, matches: &ArgMatches) -> Result<Value, String> {
+        let input = self
+            .takes_input()
+            .then(|| matches.get_one::<String>("input"));
+        let mut body = match input.flatten() {
+            Some(path) => {
+                serde_json::from_str(&read_file(path)?).map_err(|error| format!("{path}: {error}"))?
+            }
+            None => Value::Object(Map::new()),
+        };
+        let mut fields = Map::new();
+        for argument in self.arguments {
+            let Some(value) = argument.value(matches)? else {
+                continue;
+            };
+            let is_fallback =
+                matches.value_source(argument.name) == Some(ValueSource::DefaultValue);
+            match (argument.place, argument.field) {
+                (Place::Body, Some(field)) => {
+                    let body = body
+                        .as_object_mut()
+                        .ok_or("The input has to be a JSON object")?;
+                    if !is_fallback || !body.contains_key(field) {
+                        body.insert(field.to_owned(), value);
+                    }
+                }
+                (_, Some(field)) => {
+                    fields.insert(field.to_owned(), value);
+                }
+                (_, None) => body = value,
+            }
+        }
+        if let Some((field, _)) = self.call.body {
+            fields.insert(field.to_owned(), body);
+        }
+        Ok(fields.into())
+    }
+
+    fn confirm(&self) -> Result<(), Error<()>> {
+        let name = self.name.join(" ");
+        if !std::io::stdin().is_terminal() {
+            let reason = format!("{name} can't be undone. Add --yes to go on without a question.");
+            return Err(Error::Invalid(reason));
+        }
+        let about = first_sentence(self.help);
+        eprint!("{about}\n{name} can't be undone. Go on? [y/N] ");
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|error| Error::Invalid(error.to_string()))?;
+        match answer.trim() {
+            "y" | "Y" | "yes" => Ok(()),
+            _ => Err(Error::Invalid("Nothing was sent.".to_owned())),
+        }
+    }
+}
+
+impl Argument {
+    fn build(&self) -> Vec<Arg> {
+        let parser = self.kind.parser();
+        let mut argument = Arg::new(self.name).help(self.help).value_parser(parser);
+        if self.place == Place::Path {
+            return vec![argument.required(true)];
+        }
+        argument = argument.long(self.name).allow_negative_numbers(true);
+        if self.is_required && self.place == Place::Parameter {
+            argument = argument.required(true);
+        } else if self.is_required {
+            let others = self.cleared_by.into_iter().chain(["input"]);
+            argument = argument.required_unless_present_any(others);
+        }
+        if self.items.is_some() {
+            argument = argument.num_args(1..).action(ArgAction::Append);
+        } else if matches!(self.kind, Kind::Boolean) {
+            argument = argument
+                .num_args(0..=1)
+                .require_equals(true)
+                .default_missing_value("true");
+        }
+        if let Some(fallback) = self.fallback {
+            argument = argument.default_value(fallback);
+        }
+        let clear = self
+            .cleared_by
+            .map(|name| flag(name, "Send null").conflicts_with(self.name));
+        std::iter::once(argument).chain(clear).collect()
+    }
+
+    fn value(&self, matches: &ArgMatches) -> Result<Option<Value>, String> {
+        if self.cleared_by.is_some_and(|name| matches.get_flag(name)) {
+            return Ok(Some(Value::Null));
+        }
+        let Some(values) = matches.get_many::<Value>(self.name) else {
+            return Ok(None);
+        };
+        let mut values: Vec<_> = values.cloned().collect();
+        let Some((min, max)) = self.items else {
+            return Ok(values.pop());
+        };
+        within(values.len(), min, max)
+            .map_err(|error| format!("--{} takes {error} values", self.name))?;
+        Ok(Some(values.into()))
+    }
+}
+
+impl Kind {
+    fn parser(self) -> ValueParser {
+        match self {
+            Self::Boolean => BoolValueParser::new().map(Value::from).into(),
+            Self::Choice(choices) => {
+                let values = choices.iter().map(|Choice(value, help)| match *help {
+                    "" => PossibleValue::new(*value),
+                    help => PossibleValue::new(*value).help(help),
+                });
+                PossibleValuesParser::new(values).map(Value::from).into()
+            }
+            kind => ValueParser::new(move |text: &str| kind.parse(text)),
+        }
+    }
+
+    fn parse(self, text: &str) -> Result<Value, String> {
+        match self {
+            Self::Text(min, max) => within(text.chars().count(), min, max)
+                .map(|()| text.into())
+                .map_err(|error| format!("it takes {error} characters")),
+            Self::Integer(min, max) => {
+                let number = text.parse().map_err(|_| "it isn't a whole number")?;
+                within(number, min, max).map_err(|error| format!("it takes {error}"))?;
+                Number::from_i128(number)
+                    .map(Value::from)
+                    .ok_or_else(|| "it is too large".to_owned())
+            }
+            Self::Float(min, max) => {
+                let number = text.parse().map_err(|_| "it isn't a number")?;
+                within(number, min, max).map_err(|error| format!("it takes {error}"))?;
+                Number::from_f64(number)
+                    .map(Value::from)
+                    .ok_or_else(|| "it isn't a number".to_owned())
+            }
+            Self::Secret => {
+                read_file(text).map(|secret| secret.trim_end_matches(['\r', '\n']).into())
+            }
+            _ => serde_json::from_str(text).map_err(|error| format!("it isn't JSON: {error}")),
+        }
+    }
+}
+
+fn within<T>(number: T, min: T, max: T) -> Result<(), String>
+where
+    T: PartialOrd + std::fmt::Display,
+{
+    if number < min {
+        return Err(format!("at least {min}"));
+    }
+    if number > max {
+        return Err(format!("at most {max}"));
+    }
+    Ok(())
+}
+
+/// `-` is standard input.
+fn read_file(path: &str) -> Result<String, String> {
+    let mut text = String::new();
+    let read = match path {
+        "-" => std::io::stdin().read_to_string(&mut text).map(|_| text),
+        path => std::fs::read_to_string(path),
+    };
+    read.map_err(|error| format!("{path}: {error}"))
+}
+
+fn first_sentence(text: &str) -> String {
+    let paragraph = text.split("\n\n").next().unwrap_or_default();
+    let line = paragraph.replace('\n', " ");
+    let end = line.find(". ").map_or(line.len(), |index| index + 1);
+    line[..end].to_owned()
+}
+
+fn print(text: &str) -> Result<(), Error<()>> {
+    std::io::stdout()
+        .write_all(text.as_bytes())
+        .map_err(Error::Output)
+}
+
+/// Prints what the server sent. Only a terminal gets a character that it would obey as
+/// its JSON escape, which is the same value.
+fn print_unchanged(text: &str) -> Result<(), Error<()>> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    if !std::io::stdout().is_terminal() {
+        return print(&format!("{text}\n"));
+    }
+    let escaped = text.chars().map(|character| match character {
+        '\n' | '\t' => character.to_string(),
+        character if is_control(character) => format!("\\u{:04x}", u32::from(character)),
+        character => character.to_string(),
+    });
+    print(&format!("{}\n", escaped.collect::<String>()))
+}
+
+/// What the pages of a list share.
+#[derive(Default)]
+struct Listing {
+    count: usize,
+    widths: Vec<usize>,
+}
+
+impl Listing {
+    /// The text of one page. What isn't an item, such as a total, follows the last page.
+    fn page(&mut self, command: &Command, mut answer: Value, is_last: bool) -> String {
+        if !command.is_list {
+            return block(&answer, "");
+        }
+        let found = match command.items {
+            Some(name) => answer.as_object_mut().and_then(|rest| rest.remove(name)),
+            None => Some(answer.take()),
+        };
+        let items = match found {
+            Some(Value::Array(items)) => items,
+            _ => Vec::new(),
+        };
+        let mut text = if command.columns.is_empty() {
+            self.blocks(&items)
+        } else {
+            self.table(command.columns, &items)
+        };
+        self.count += items.len();
+        if !is_last {
+            return text;
+        }
+        if is_nested(&answer) {
+            let gap = if self.count > 0 { "\n" } else { "" };
+            text += &format!("{gap}{}", block(&answer, ""));
+        } else if self.count == 0 {
+            eprintln!("The list is empty.");
+        }
+        text
+    }
+
+    fn blocks(&self, items: &[Value]) -> String {
+        let block = |(index, item): (usize, &Value)| {
+            let is_first = self.count + index == 0;
+            let gap = if is_first || !is_nested(item) { "" } else { "\n" };
+            format!("{gap}{}", block(item, ""))
+        };
+        items.iter().enumerate().map(block).collect()
+    }
+
+    fn table(&mut self, columns: &[&str], items: &[Value]) -> String {
+        let cells = |item: &Value| columns.iter().map(|name| shown(&item[*name])).collect();
+        let mut rows: Vec<Vec<String>> = items.iter().map(cells).collect();
+        if self.widths.is_empty() && !items.is_empty() {
+            rows.insert(0, columns.iter().map(|name| name.to_uppercase()).collect());
+            self.widths = vec![0; columns.len()];
+        }
+        for row in &rows {
+            for (width, cell) in self.widths.iter_mut().zip(row) {
+                *width = cell.chars().count().max(*width);
+            }
+        }
+        let line = |row: &Vec<String>| {
+            let cells = row.iter().zip(&self.widths);
+            let line: String = cells
+                .map(|(cell, width)| format!("{cell:width$}  "))
+                .collect();
+            format!("{}\n", line.trim_end())
+        };
+        rows.iter().map(line).collect()
+    }
+}
+
+/// A value as `name: value` lines, with what is inside it further to the right.
+fn block(value: &Value, indent: &str) -> String {
+    let deeper = format!("{indent}  ");
+    match value {
+        Value::Object(fields) if !fields.is_empty() => fields
+            .iter()
+            .map(|(name, value)| {
+                let name = visible(name);
+                match value {
+                    Value::String(text) if text.contains('\n') => {
+                        format!("{indent}{name}:\n{}", lines(text, &deeper))
+                    }
+                    value if is_nested(value) => {
+                        format!("{indent}{name}:\n{}", block(value, &deeper))
+                    }
+                    value => format!("{indent}{name}: {}\n", shown(value)),
+                }
+            })
+            .collect(),
+        Value::Array(items) if !items.is_empty() => items
+            .iter()
+            .map(|item| format!("{indent}- {}", &block(item, &deeper)[deeper.len()..]))
+            .collect(),
+        value => format!("{indent}{}\n", shown(value)),
+    }
+}
+
+/// Whether there is anything inside the value.
+fn is_nested(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => !fields.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        _ => false,
+    }
+}
+
+/// A value on one line.
+fn shown(value: &Value) -> String {
+    match value {
+        Value::String(text) => visible(text),
+        Value::Bool(_) | Value::Number(_) => value.to_string(),
+        value if is_nested(value) => visible(&value.to_string()),
+        _ => "none".to_owned(),
+    }
+}
+
+fn lines(text: &str, indent: &str) -> String {
+    text.lines()
+        .map(|line| format!("{indent}{}\n", visible(line)))
+        .collect()
+}
