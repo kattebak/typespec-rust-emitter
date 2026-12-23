@@ -20,7 +20,7 @@ lint:
     npx tsc -p test/tsconfig.json
     npx tsp format --check test/example/main.tsp 'tsp/*.tsp'
 
-test-unit:
+test-unit: build
     node --test --import=tsx 'src/*.test.ts'
 
 # Fetch remit's contract.
