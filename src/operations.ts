@@ -29,6 +29,7 @@ export interface Parameter {
 export interface Answer extends Payload {
 	/** The Rust pattern of the statuses it has. */
 	statuses: string;
+	range: { start: number; end: number };
 	name: string;
 	isRefusal: boolean;
 }
@@ -42,8 +43,6 @@ export interface Operation {
 	parameters: Parameter[];
 	body?: { field: string; contentType: string; type: TypeRef };
 	answers: Answer[];
-	/** Whether the contract says that it can answer 404. */
-	hasNotFound: boolean;
 }
 
 export interface Contract {
@@ -111,11 +110,6 @@ function resolveOperation(
 		answers: responses
 			.map((response) => resolveAnswer(program, resolver, response, owner))
 			.sort((a, b) => rank(a) - rank(b)),
-		hasNotFound: responses.some(({ statusCodes }) =>
-			typeof statusCodes === "object"
-				? statusCodes.start <= 404 && 404 <= statusCodes.end
-				: statusCodes === 404 || statusCodes === "*",
-		),
 	};
 }
 
@@ -192,6 +186,7 @@ function resolveAnswer(
 			typeof statusCodes === "object"
 				? `${statusCodes.start}..=${statusCodes.end}`
 				: String(statusCodes).replace("*", "_"),
+		range: statusRange(statusCodes, isRefusal),
 		name: statusName(statusCodes),
 		isRefusal,
 	};
@@ -201,6 +196,14 @@ type Statuses = HttpOperationResponse["statusCodes"];
 
 function firstStatus(statuses: Exclude<Statuses, "*">): number {
 	return typeof statuses === "object" ? statuses.start : statuses;
+}
+
+/** The refusals of `*` start at 400, so that a redirect isn't one the contract has. */
+function statusRange(statuses: Statuses, isRefusal: boolean): Answer["range"] {
+	if (statuses === "*") return { start: isRefusal ? 400 : 100, end: 599 };
+	return typeof statuses === "object"
+		? statuses
+		: { start: statuses, end: statuses };
 }
 
 /** 404 gives `NotFound`. */

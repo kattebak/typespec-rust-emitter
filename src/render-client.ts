@@ -14,7 +14,7 @@ export function renderClient(operations: Operation[]): string {
 }
 
 function renderOperation(operation: Operation): string {
-	const { id, http, request, parameters, body, hasNotFound } = operation;
+	const { id, http, request, parameters, body } = operation;
 	const answers = operation.answers.filter(({ isRefusal }) => !isRefusal);
 	const refusals = operation.answers.filter(({ isRefusal }) => isRefusal);
 	const [answer] = answers;
@@ -36,7 +36,7 @@ impl http::Operation for ${request.name} {
 					)
 					.join("")}${parameters.length > 0 ? "\n        " : ""}],
         body: ${body ? `Some((${renderLiteral(body.field)}, ${renderLiteral(body.contentType)}))` : "None"},
-        has_not_found: ${hasNotFound},
+        statuses: &[${operation.answers.map(({ range }) => `(${range.start}, ${range.end})`).join(", ")}],
     };
     type Answer = ${isOne ? single : answerName};
     type Refusal = ${refusalName};

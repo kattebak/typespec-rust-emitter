@@ -25,8 +25,8 @@ pub struct Call {
     pub parameters: &'static [Parameter],
     /// The field that holds the body, and the content type of that body.
     pub body: Option<(&'static str, &'static str)>,
-    /// Whether the contract says that the operation can answer 404.
-    pub has_not_found: bool,
+    /// Every status that the contract has for the operation, as the first and the last of a range.
+    pub statuses: &'static [(u16, u16)],
 }
 
 #[derive(Debug)]
@@ -83,8 +83,15 @@ impl Reply {
         self.headers.get(name)?.to_str().ok()
     }
 
+    /// A redirect that the contract doesn't have comes from something before the server,
+    /// such as a login page, so nothing was done.
     pub fn is_refusal(&self) -> bool {
-        self.status >= 400
+        self.status >= 400 || self.status >= 300 && !self.is_known()
+    }
+
+    fn is_known(&self) -> bool {
+        let mut statuses = self.call.statuses.iter();
+        statuses.any(|(first, last)| (first..=last).contains(&&self.status))
     }
 
     /// What the log of the server knows this answer by.
@@ -168,7 +175,7 @@ fn write_causes(f: &mut fmt::Formatter<'_>, error: &reqwest::Error) -> fmt::Resu
 
 /// The server's own sentence, its code and its details.
 fn write_refusal(f: &mut fmt::Formatter<'_>, reply: &Reply) -> fmt::Result {
-    let is_unknown = reply.status == 404 && !reply.call.has_not_found;
+    let is_unknown = reply.status == 404 && !reply.is_known();
     if is_unknown || matches!(reply.status, 405 | 501) {
         let operation = reply.call.operation;
         return write!(

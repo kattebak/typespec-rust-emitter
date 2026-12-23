@@ -3,7 +3,7 @@ use samples::remit::http::{Call, Place};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-/// One line for each operation: how it is called, and whether it can answer 404.
+/// One line for each operation: how it is called, and what it can answer.
 fn describe(call: &Call) -> String {
     let parameter = |place: Place, name: &str| match place {
         Place::Path => format!("path {name}"),
@@ -21,10 +21,11 @@ fn describe(call: &Call) -> String {
         operation,
         method,
         path,
-        has_not_found,
+        statuses,
         ..
     } = call;
-    format!("{operation} {method} {path} {parameters:?} {body:?} {has_not_found}")
+    let statuses: BTreeSet<_> = statuses.iter().map(|(first, _)| first).collect();
+    format!("{operation} {method} {path} {parameters:?} {body:?} {statuses:?}")
 }
 
 /// The same line from the document that TypeSpec's own emitter wrote.
@@ -48,8 +49,9 @@ fn describe_openapi(path: &str, method: &str, operation: &Value) -> String {
     let body = content.map(|content| content.keys().next().unwrap().as_str());
     let id = operation["operationId"].as_str().unwrap();
     let method = method.to_uppercase();
-    let has_not_found = operation["responses"].get("404").is_some();
-    format!("{id} {method} {path} {parameters:?} {body:?} {has_not_found}")
+    let responses = operation["responses"].as_object().unwrap();
+    let statuses: BTreeSet<u16> = responses.keys().map(|key| key.parse().unwrap()).collect();
+    format!("{id} {method} {path} {parameters:?} {body:?} {statuses:?}")
 }
 
 #[test]

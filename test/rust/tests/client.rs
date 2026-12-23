@@ -162,6 +162,13 @@ async fn an_operation_without_an_answer_answers_nothing() {
         .send(&delete)
         .await
         .unwrap();
+
+    let server = Server::new(&[("302 Found\r\nlocation: /login", "")]);
+    let error = Client::new(&server.address, None)
+        .send(&delete)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "The server answered with status 302");
 }
 
 #[tokio::test]
