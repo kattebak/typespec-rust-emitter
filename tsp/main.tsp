@@ -32,8 +32,7 @@ extern dec harmlessWhen(
 
 /**
  * Next to a @harmlessWhen: only a person can confirm any other value of this field. The
- * command then asks in a terminal, and `--yes` doesn't count. Leaving an optional field out
- * has to be harmless, so it needs a default that is one of the values, except in a `PATCH`.
+ * command then asks in a terminal, and `--yes` doesn't count.
  */
 extern dec needsPerson(target: ModelProperty);
 

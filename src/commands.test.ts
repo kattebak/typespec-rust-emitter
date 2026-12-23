@@ -294,7 +294,7 @@ test("only a field with the mark needs a person, and its help says so", async ()
 		return [/effect: Effect::(.*),/.exec(text)?.[1], ...notes];
 	};
 	const note = (values: string) =>
-		`Unless this is ${values}, a person has to confirm it in a terminal, and --yes doesn't count.`;
+		`Unless this ${values}, a person has to confirm it in a terminal, and --yes doesn't count.`;
 	for (const [code, ...expected] of [
 		[
 			"@delete op drop(@query @harmlessWhen(false) forGood?: boolean = false): void;",
@@ -303,30 +303,27 @@ test("only a field with the mark needs a person, and its help says so", async ()
 		[
 			"@delete op drop(@query @needsPerson @harmlessWhen(false) forGood?: boolean = false, @query @harmlessWhen(0) force?: int32): void;",
 			'DestroyByPerson(&["for-good"])',
-			note("false"),
+			note("is false"),
 		],
 		[
 			"@toolEffect(ToolEffect.Change) @post op drop(@body input: { @harmlessWhen(0, 1) @needsPerson level: int32 }): void;",
 			'DestroyByPerson(&["level"])',
-			note("0 or 1"),
+			note("is given as 0 or 1"),
 		],
-		// Without the field, a patch leaves what the server has.
+		// Without the field, a patch leaves what the server has, and that can do harm.
 		[
-			"@patch(#{ implicitOptionality: true }) op drop(@body input: { @harmlessWhen(false) @needsPerson forGood?: boolean }): void;",
+			"@patch(#{ implicitOptionality: true }) op drop(@body input: { @harmlessWhen(false) @needsPerson forGood?: boolean = false }): void;",
 			'DestroyByPerson(&["for-good"])',
-			note("false"),
+			note("is given as false"),
 		],
 	]) {
 		assert.deepEqual(await effects(code), expected, code);
 	}
 });
 
-test("a field that needs a person where a command can't tell is refused", async () => {
+test("a field that needs a person is refused when no value is harmless", async () => {
 	for (const field of [
 		"@needsPerson forGood: boolean",
-		// Without the field the command could erase, and --yes would be enough.
-		"@harmlessWhen(false) @needsPerson forGood?: boolean",
-		"@harmlessWhen(false) @needsPerson forGood?: boolean = true",
 		"inner: { @needsPerson forGood: boolean }",
 	]) {
 		const { codes } = await resolve(

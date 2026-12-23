@@ -335,13 +335,10 @@ function resolveArgument(
 			? `[] sends an empty list. Without this, ${withoutList(isPatch)}.`
 			: undefined;
 	const harmless = source && resolveHarmless(program, source, isPatch);
-	// Otherwise a request without the field could erase, and `--yes` would be enough for it.
-	const isSafeWithout = !field.optional || isPatch || harmless?.isWhenAbsent;
-	const needsPerson = Boolean(
-		harmless && isSafeWithout && hasMark(field, "@needsPerson"),
-	);
+	const needsPerson = Boolean(harmless && hasMark(field, "@needsPerson"));
+	const is = harmless?.isWhenAbsent ? "is" : "is given as";
 	const warning = needsPerson
-		? `Unless this is ${harmless?.values.join(" or ")}, a person has to confirm it in a terminal, and --yes doesn't count.`
+		? `Unless this ${is} ${harmless?.values.join(" or ")}, a person has to confirm it in a terminal, and --yes doesn't count.`
 		: undefined;
 	return {
 		name: claimName(name, taken, "-value"),

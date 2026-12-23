@@ -672,14 +672,14 @@ fn a_field_that_needs_a_person_is_refused_without_a_terminal() {
         assert_eq!(outcome.code, 2, "{all:?}");
         assert_eq!(
             outcome.stderr,
-            "pets travel with --for-good may be impossible to undo. A person has to confirm it in a terminal, and --yes doesn't count.\n"
+            "pets travel may be impossible to undo, because of --for-good. A person has to confirm it in a terminal, and --yes doesn't count.\n"
         );
     }
 }
 
 #[test]
 fn only_an_answer_in_a_terminal_confirms_a_field_that_needs_a_person() {
-    let question = "pets travel with --for-good may be impossible to undo. Go on? [y/N]";
+    let question = "pets travel may be impossible to undo, because of --for-good. Go on? [y/N]";
     let travel = ["pets", "travel", "--to", "park", "--for-good", "--yes"];
     let outcome = run_in_terminal(EXAMPLE, "http://127.0.0.1:9", &travel, "n\n");
     assert_eq!(outcome.code, 2, "{}", outcome.stdout);
@@ -693,6 +693,11 @@ fn only_an_answer_in_a_terminal_confirms_a_field_that_needs_a_person() {
     assert!(outcome.stdout.contains(question), "{}", outcome.stdout);
     server.requests();
 
+    // Nobody could read the question, so a yes doesn't count.
+    let unseen = [&travel[..], &["2>/dev/null"]].concat();
+    let outcome = run_in_terminal(EXAMPLE, "http://127.0.0.1:9", &unseen, "y\n");
+    assert_eq!(outcome.code, 2, "{}", outcome.stdout);
+
     // Without the field nobody is asked.
     let server = Server::new(&[done]);
     let travel = ["pets", "travel", "--to", "moon", "--yes"];
@@ -700,6 +705,46 @@ fn only_an_answer_in_a_terminal_confirms_a_field_that_needs_a_person() {
     assert_eq!(outcome.code, 0, "{}", outcome.stdout);
     assert!(!outcome.stdout.contains("Go on?"), "{}", outcome.stdout);
     server.requests();
+}
+
+/// In a patch, a field that isn't there keeps the value it had, and that can do harm.
+#[test]
+fn a_question_has_every_field_that_needs_a_person() {
+    for (arguments, fields) in [
+        (&["--sell", "--tear-down"][..], "--sell and --tear-down"),
+        (&["--sell=false", "--tear-down"], "--tear-down"),
+        (&["--sell=false"], "--tear-down"),
+        (&[], "--sell and --tear-down"),
+    ] {
+        let all = [&["pets", "home", "--yes"], arguments].concat();
+        let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, "");
+        assert_eq!(outcome.code, 2, "{all:?}");
+        let start = format!("pets home may be impossible to undo, because of {fields}. A person");
+        assert!(outcome.stderr.starts_with(&start), "{}", outcome.stderr);
+    }
+    let server = Server::new(&[("200 OK", "")]);
+    let harmless = ["pets", "home", "--sell=false", "--tear-down=false"];
+    let outcome = run(EXAMPLE, &server.address, &harmless, "");
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    server.requests();
+}
+
+#[test]
+fn a_body_of_fields_has_to_be_an_object() {
+    for input in [
+        r#"["park",true]"#,
+        r#"["moon",false]"#,
+        "[]",
+        r#""park""#,
+        "null",
+    ] {
+        for arguments in [&[][..], &["--yes"], &["--yes", "--to", "park"]] {
+            let all = [&["pets", "travel", "--input", "-"], arguments].concat();
+            let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, input);
+            assert_eq!(outcome.code, 2, "{input} {all:?}");
+            assert_eq!(outcome.stderr, "The input has to be a JSON object\n");
+        }
+    }
 }
 
 #[test]

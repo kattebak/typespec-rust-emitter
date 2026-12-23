@@ -189,6 +189,11 @@ model Trip {
   @harmlessWhen(false) @needsPerson forGood?: boolean = false;
 }
 
+model Home {
+  @harmlessWhen(false) @needsPerson sell?: boolean = false;
+  @harmlessWhen(false) @needsPerson tearDown?: boolean = false;
+}
+
 model Checkup {
   ...Page<string>;
   @failureCount unread: string[];
@@ -301,6 +306,9 @@ interface Pets {
   @patch(#{ implicitOptionality: true })
   @route("/walk")
   walk(@body walk: Walk): Pet | Taken | NoContentResponse;
+  @patch(#{ implicitOptionality: true })
+  @route("/home")
+  home(@body home: Home): OkResponse;
   @post
   @route("/wake")
   wake(): OkResponse;

@@ -97,7 +97,7 @@ model DeleteInput {
 
 It asks unless every field with the mark has a value from its mark, also when the value comes from `--input`. The command compares every digit of a number. A field that isn't there counts as its default in the contract. Without a default the contract doesn't say what the server does, so the command asks. It also asks when the field is missing from the body of a `PATCH`, because there it keeps the value it had.
 
-With `@needsPerson` next to it, as in `@harmlessWhen(false) @needsPerson permanent?: boolean = false;`, only a person can confirm any other value. The command then asks in a terminal, also with `--yes`, and refuses without one. The help says so. A request without the field works as before.
+With `@needsPerson` next to it, as in `@harmlessWhen(false) @needsPerson permanent?: boolean = false;`, only a person can confirm any other value, or a missing field that isn't harmless. The command then asks in a terminal, also with `--yes`, and refuses without one. The help says so.
 
 **Exit codes.** 0 only for an answer that the contract has, 2 for wrong use, and 1 for anything else, also when a `@failureCount` says that a part wasn't done. A page with such failures is the last one, and shows them. A program that stops reading early, such as `head`, is no error for a command that reads. After a change it is, so that a lost result shows.
 
@@ -204,7 +204,7 @@ A field the contract doesn't have is skipped. A known kind with a missing field 
 | `unsupported-type`         | error    | The emitter can't write a type that is right for every value. See below.                                      |
 | `untagged-union`           | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`.                |
 
-No mark gets lost without a word. The emitter compares every mark that a command can reach in the contract with the marks the command uses, and one that is left over is `misplaced-mark`. A `@harmlessWhen` has to be on a parameter or a field of the body itself. A `@needsPerson` has to be next to one, and an optional field with it needs a harmless default, except in the body of a `PATCH`. A `@failureCount` has to be on the body of an answer or a field of it. A `@unixTime` can be anywhere in an answer, but not in a union that became JSON. A field that replaces one of a base model needs the mark itself. The marks of an operation that isn't a command don't count, and neither does a `@failureCount` in a refusal or a `@unixTime` in a request.
+No mark gets lost without a word. The emitter compares every mark that a command can reach in the contract with the marks the command uses, and one that is left over is `misplaced-mark`. A `@harmlessWhen` has to be on a parameter or a field of the body itself. A `@needsPerson` has to be next to one. A `@failureCount` has to be on the body of an answer or a field of it. A `@unixTime` can be anywhere in an answer, but not in a union that became JSON. A field that replaces one of a base model needs the mark itself. The marks of an operation that isn't a command don't count, and neither does a `@failureCount` in a refusal or a `@unixTime` in a request.
 
 These are `unsupported-type`:
 
@@ -217,6 +217,10 @@ These are `unsupported-type`:
 - Tuples.
 - A cookie, a parameter that is a structure, and a path parameter that is optional, a list or keeps its slashes.
 - Two answers with one status and different types, an answer that can lack its body, and a body in the answer to a `HEAD`.
+
+## From 0.3.0 to 0.4.0
+
+`cli::Effect` has a new variant, `DestroyByPerson`, so a program with a `match` of its own on every `Effect` has to add it. An `--input` file for a body with fields now always has to hold a JSON object.
 
 ## From 0.2.0 to 0.3.0
 
