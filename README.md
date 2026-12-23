@@ -80,9 +80,9 @@ async fn main() -> ExitCode {
 
 `--json` prints the text the server sent, unchanged. Each page is an answer of its own. The types still read it, so the exit code is the same with and without `--json`.
 
-**Questions.** A `GET` runs at once. Every other operation asks first, until the contract says with `@toolEffect` that it is harmless. Without a terminal it refuses, unless it gets `--yes`.
+**Questions.** A `GET` or a `HEAD` runs at once. Every other operation asks first, until the contract says with `@toolEffect` that it is harmless. Without a terminal it refuses, unless it gets `--yes`.
 
-**Exit codes.** 0 only for an answer that the contract has, 2 for wrong use, and 1 for anything else. A login page with status 200, a status the contract doesn't have and an answer the types refuse all give 1.
+**Exit codes.** 0 only for an answer that the contract has, 2 for wrong use, and 1 for anything else. A program that stops reading early, such as `head`, is no error for a command that reads. After a change it is, so that a lost result shows.
 
 ### Marks in the contract
 
@@ -101,14 +101,14 @@ using TypeSpec.OpenAPI;
 op listMailboxes(): MailboxList;
 ```
 
-| Mark                         | Effect                                                                                                                                                                                                            |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@commandName("a b")`        | Replaces the derived name.                                                                                                                                                                                        |
-| `@commandColumns("a", "b")`  | Prints the items of a list as a table of these fields.                                                                                                                                                            |
-| `@toolEffect(ToolEffect...)` | `Read` and `Change` run at once, and `Destroy` asks first. Without a mark, a `GET` counts as `Read` and the rest as `Destroy`. An operation that sends mail needs `Destroy` too, because nobody can take it back. |
-| `@failureCount`              | On the field of an answer that counts what the server didn't do. The command ends with 1 unless it is 0.                                                                                                          |
-| `@notTool("reason")`         | Leaves the operation out of the commands. The client keeps it.                                                                                                                                                    |
-| An OpenAPI extension         | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds.                                                                                              |
+| Mark                         | Effect                                                                                                                                                                                                                        |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@commandName("a b")`        | Replaces the derived name.                                                                                                                                                                                                    |
+| `@commandColumns("a", "b")`  | Prints the items of a list as a table of these fields.                                                                                                                                                                        |
+| `@toolEffect(ToolEffect...)` | `Read` and `Change` run at once, and `Destroy` asks first. Without a mark, a `GET` or a `HEAD` counts as `Read` and the rest as `Destroy`. An operation that sends mail needs `Destroy` too, because nobody can take it back. |
+| `@failureCount`              | On the field of an answer that counts what the server didn't do. The command ends with 1 unless it is 0. The field has to be a whole number, and can't be optional.                                                           |
+| `@notTool("reason")`         | Leaves the operation out of the commands. The client keeps it.                                                                                                                                                                |
+| An OpenAPI extension         | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds.                                                                                                          |
 
 All of them are optional. `@toolEffect` and `@notTool` are those of [typespec-mcp-emitter](https://github.com/kattebak/typespec-mcp-emitter).
 
@@ -126,12 +126,14 @@ match client.send(&DeleteMessages { body }).await {
 }
 ```
 
-| `Error`      | When                                                                                                                                 |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `Invalid`    | The values can't make a request. Nothing was sent.                                                                                   |
-| `Lost`       | The server can't be reached, or its answer never came. The text warns when the server may have made the change.                      |
-| `Refused`    | The server said no, or gave a status the contract doesn't have. `refusal` has a variant for each status in the contract.             |
-| `Unreadable` | The types refuse the answer. The text names the operation and the `x-correlation-id` of the answer, so that the server can be fixed. |
+| `Error`      | When                                                                                                                                                 |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Invalid`    | The values can't make a request. Nothing was sent.                                                                                                   |
+| `Lost`       | The server can't be reached, or its answer never came. The text warns when the server may have made the change.                                      |
+| `Refused`    | The server said no, or gave a status the contract doesn't have. `refusal` has a variant for each status in the contract.                             |
+| `Unreadable` | The answer isn't what the contract declares. The text names the operation and the `x-correlation-id` of the answer, so that the server can be fixed. |
+
+An answer counts only when its status, its content type and whether it has a body are what the contract declares, and its type can read it. An empty text is no body. `http::read` holds every answer to this, for the client and for the commands, with and without `--json`.
 
 Nothing is sent twice, with one exception. After a 429 with `Retry-After` in seconds, the server did nothing yet, so the client says so, waits that long and goes on.
 
@@ -168,6 +170,7 @@ A field the contract doesn't have is skipped. A known kind with a missing field 
 | `duplicate-command-name` | error    | Two operations would be the same command. Give one of them a `@commandName`.                   |
 | `duplicate-type-name`    | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                    |
 | `invalid-command-name`   | error    | A `@commandName` isn't lowercase words with one space between them.                            |
+| `invalid-failure-count`  | error    | A field with `@failureCount` is optional or isn't a whole number.                              |
 | `unknown-command-column` | error    | The items of the answer don't have a field from `@commandColumns`, or there is no list.        |
 | `unsupported-type`       | error    | The emitter can't write a type that is right for every value. See below.                       |
 | `untagged-union`         | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`. |
@@ -182,7 +185,7 @@ These are `unsupported-type`:
 - A header of an answer that isn't a string.
 - Tuples.
 - A cookie, a parameter that is a structure, and a path parameter that is optional, a list or keeps its slashes.
-- Two answers with one status and different types.
+- Two answers with one status and different types, an answer that can lack its body, and a body in the answer to a `HEAD`.
 
 ## Work on it
 

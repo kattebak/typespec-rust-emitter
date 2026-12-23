@@ -25,6 +25,12 @@ export const $lib = createTypeSpecLibrary({
 				default: paramMessage`${"operation"} doesn't answer a list of items with the field "${"column"}".`,
 			},
 		},
+		"invalid-failure-count": {
+			severity: "error",
+			messages: {
+				default: paramMessage`"${"name"}" has a @failureCount, so it has to be a whole number that every answer has.`,
+			},
+		},
 		"duplicate-type-name": {
 			severity: "error",
 			messages: {

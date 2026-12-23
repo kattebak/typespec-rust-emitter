@@ -339,44 +339,86 @@ fn wrong_use_ends_with_2_and_sends_nothing() {
     refuse(&["messages", "delete", "--message-ids", ID], "", question);
 }
 
+/// An answer of each kind, and what a login page or a broken server makes of it.
 #[test]
 fn only_an_answer_of_the_contract_ends_with_0() {
-    let page = "<html>Sign in</html>";
     let html = "200 OK\r\ncontent-type: text/html";
+    let page = "<html>Sign in</html>";
+    let pet = r#"{"id":"1","name":"Al","type":{"kind":"bird"},"weight":null,"color":"green","priority":1,"size":"small","mood":"x","onlyWarm":"red","labels":{},"option":{"value":"x"},"rule":{"version":0},"document":{},"followers":"1","bornAt":0,"$ref":"r","nested":{"2fa":true,"level":1},"either":"x"}"#;
+    let fed = r#"{"fed":2,"missed":0}"#;
+    let refused = r#"{"code":"no","message":"No"}"#;
+    let moved = "302 Found\r\nlocation: /app";
+    let plain = "200 OK\r\ncontent-type: text/plain";
     let delete: &[&str] = &["labels", "delete", ID, ID, "--yes"];
-    for (program, arguments, answer, code) in [
-        (REMIT, delete, ("204 No Content", ""), 0),
-        (REMIT, delete, ("202 Accepted", ""), 1),
-        (REMIT, delete, (html, page), 1),
-        (REMIT, delete, ("302 Found\r\nlocation: /login", ""), 1),
-        (REMIT, &["labels", "list", ID], (html, page), 1),
-        (EXAMPLE, &["pets", "story", "7"], (html, page), 1),
-        (EXAMPLE, &["pets", "wake", "--yes"], ("200 OK", ""), 0),
-        (EXAMPLE, &["pets", "wake", "--yes"], (html, page), 1),
+    let callback: &[&str] = &["callback", "microsoft", "--code", "c", "--state", "s"];
+    let json: &[&str] = &["pets", "feed", "--yes"];
+    let headers: &[&str] = &["name", "rename", "7", "--name", "Al", "--yes"];
+    let text: &[&str] = &["pets", "story", "7"];
+    let nothing: &[&str] = &["pets", "wake", "--yes"];
+    for (program, arguments, right, wrong) in [
         (
             EXAMPLE,
-            &["pets", "feed", "--yes"],
-            ("200 OK", r#"{"fed":2,"missed":0}"#),
-            0,
+            json,
+            ("200 OK", fed),
+            &[
+                ("200 OK", ""),
+                ("200 OK", r#"{"fed":0,"missed":2}"#),
+                ("201 Created", fed),
+                (html, fed),
+                (html, page),
+                (plain, fed),
+                ("200 OK\r\ncontent-type:", fed),
+            ][..],
         ),
         (
             EXAMPLE,
-            &["pets", "feed", "--yes"],
-            ("200 OK", r#"{"fed":0,"missed":2}"#),
-            1,
+            headers,
+            ("200 OK\r\nx-request-id: r", pet),
+            &[("200 OK", ""), (html, pet), ("202 Accepted", pet)],
+        ),
+        (
+            EXAMPLE,
+            text,
+            (plain, "Once"),
+            &[(plain, ""), (html, page), ("200 OK", "\"Once\"")],
+        ),
+        (
+            EXAMPLE,
+            nothing,
+            ("200 OK", ""),
+            &[("200 OK", "{}"), (html, page), ("204 No Content", "")],
+        ),
+        (
+            REMIT,
+            callback,
+            (moved, ""),
+            &[(moved, "{}"), (moved, page), ("302 Found", "")],
+        ),
+        (
+            REMIT,
+            delete,
+            ("204 No Content", ""),
+            &[
+                ("202 Accepted", ""),
+                (html, page),
+                (moved, ""),
+                ("403 Forbidden", refused),
+                ("403 Forbidden", ""),
+                ("403 Forbidden\r\ncontent-type: text/html", refused),
+            ],
         ),
     ] {
-        for json in [&[][..], &["--json"]] {
-            let server = Server::new(&[answer]);
-            let arguments = [arguments, json].concat();
-            let outcome = run(program, &server.address, &arguments, "");
-            assert_eq!(
-                outcome.code, code,
-                "{arguments:?} {answer:?}: {}",
-                outcome.stderr
-            );
-            assert_eq!(outcome.stderr.is_empty(), code == 0, "{}", outcome.stderr);
-            server.requests();
+        let cases = wrong.iter().map(|answer| (answer, 1));
+        for (answer, code) in std::iter::once((&right, 0)).chain(cases) {
+            for mode in [&[][..], &["--json"]] {
+                let server = Server::new(&[*answer]);
+                let arguments = [arguments, mode].concat();
+                let outcome = run(program, &server.address, &arguments, "");
+                let about = format!("{arguments:?} {answer:?}: {}", outcome.stderr);
+                assert_eq!(outcome.code, code, "{about}");
+                assert_eq!(outcome.stderr.is_empty(), code == 0, "{about}");
+                server.requests();
+            }
         }
     }
 }
@@ -406,20 +448,29 @@ fn a_refusal_ends_with_1_and_keeps_its_json() {
 }
 
 #[test]
-fn a_reader_that_stops_early_is_no_error_but_a_refusal_stays_one() {
+fn only_a_command_that_reads_accepts_a_reader_that_stops_early() {
     let page = ("200 OK", r#"{"items":[],"continuationToken":"2"}"#);
     let refusal = ("403 Forbidden", r#"{"code":"no","message":"No"}"#);
-    for (answer, code, stderr) in [(page, 0, ""), (refusal, 1, "No (no)\n")] {
+    let fed = ("200 OK", r#"{"fed":2,"missed":0}"#);
+    let list: &[&str] = &["labels", "list", ID, "--json"];
+    let feed: &[&str] = &["pets", "feed", "--yes"];
+    for (program, arguments, answer, code, stderr) in [
+        (REMIT, list, page, 0, ""),
+        (REMIT, list, refusal, 1, "No (no)\n"),
+        (EXAMPLE, feed, fed, 1, "The server accepted it, but"),
+    ] {
         let server = Server::new(&[answer]);
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
-        let output = Command::new(REMIT)
-            .args(["labels", "list", ID, "--json"])
+        let output = Command::new(program)
+            .args(arguments)
             .env("SERVER", &server.address)
             .stdout(writer)
             .output()
             .unwrap();
-        assert_eq!(String::from_utf8(output.stderr).unwrap(), stderr);
+        let found = String::from_utf8(output.stderr).unwrap();
+        assert!(found.starts_with(stderr), "{found}");
+        assert_eq!(found.is_empty(), stderr.is_empty(), "{found}");
         assert_eq!(output.status.code(), Some(code));
         server.requests();
     }

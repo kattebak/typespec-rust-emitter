@@ -21,11 +21,14 @@ fn describe(call: &Call) -> String {
         operation,
         method,
         path,
-        statuses,
+        answers,
         ..
     } = call;
-    let statuses: BTreeSet<_> = statuses.iter().map(|(first, _)| first).collect();
-    format!("{operation} {method} {path} {parameters:?} {body:?} {statuses:?}")
+    let answers: BTreeSet<_> = answers
+        .iter()
+        .map(|form| (form.statuses.0, form.content_types.to_vec()))
+        .collect();
+    format!("{operation} {method} {path} {parameters:?} {body:?} {answers:?}")
 }
 
 /// The same line from the document that TypeSpec's own emitter wrote.
@@ -50,8 +53,15 @@ fn describe_openapi(path: &str, method: &str, operation: &Value) -> String {
     let id = operation["operationId"].as_str().unwrap();
     let method = method.to_uppercase();
     let responses = operation["responses"].as_object().unwrap();
-    let statuses: BTreeSet<u16> = responses.keys().map(|key| key.parse().unwrap()).collect();
-    format!("{id} {method} {path} {parameters:?} {body:?} {statuses:?}")
+    let answers: BTreeSet<(u16, Vec<&str>)> = responses
+        .iter()
+        .map(|(status, answer)| {
+            let content = answer["content"].as_object().into_iter().flatten();
+            let types = content.map(|(name, _)| name.split(';').next().unwrap());
+            (status.parse().unwrap(), types.collect())
+        })
+        .collect();
+    format!("{id} {method} {path} {parameters:?} {body:?} {answers:?}")
 }
 
 #[test]

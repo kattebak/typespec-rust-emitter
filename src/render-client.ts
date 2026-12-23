@@ -36,13 +36,14 @@ impl http::Operation for ${request.name} {
 					)
 					.join("")}${parameters.length > 0 ? "\n        " : ""}],
         body: ${body ? `Some((${renderLiteral(body.field)}, ${renderLiteral(body.contentType)}))` : "None"},
-        statuses: &[${operation.answers.map(({ range }) => `(${range.start}, ${range.end})`).join(", ")}],
+        answers: &[
+${operation.answers.map(renderForm).join("")}        ],
     };
     type Answer = ${isOne ? single : answerName};
     type Refusal = ${refusalName};
 
-    fn answer(reply: &http::Reply) -> serde_json::Result<Self::Answer> {
-        ${isOne ? (answer?.type ? renderRead(answer) : "reply.nothing()") : renderMatch(answerName, answers)}
+    fn answer(${isOne && !answer?.type ? "_" : "reply"}: &http::Reply) -> serde_json::Result<Self::Answer> {
+        ${isOne ? (answer?.type ? renderRead(answer) : "Ok(())") : renderMatch(answerName, answers)}
     }
 
     fn refusal(reply: &http::Reply) -> serde_json::Result<Self::Refusal> {
@@ -50,6 +51,11 @@ impl http::Operation for ${request.name} {
     }
 }
 `;
+}
+
+function renderForm({ range, contentTypes }: Answer): string {
+	const types = contentTypes.map(renderLiteral).join(", ");
+	return `            http::Form { statuses: (${range.start}, ${range.end}), content_types: &[${types}] },\n`;
 }
 
 /** An enum with a variant for each status. */
@@ -68,9 +74,7 @@ ${variants.join("")}    /// The text of an answer the contract doesn't have.
 function renderMatch(name: string, answers: Answer[]): string {
 	const arms = answers.map((answer) => {
 		const value = answer.type ? `(${renderRead(answer)}?)` : "";
-		const result = `${name}::${answer.name}${value}`;
-		const isEmpty = !answer.type && !answer.isRefusal;
-		return `            ${answer.statuses} => ${isEmpty ? `reply.nothing().map(|()| ${result})?` : result},\n`;
+		return `            ${answer.statuses} => ${name}::${answer.name}${value},\n`;
 	});
 	const unknown = `${name}::Unknown(reply.text.clone())`;
 	if (arms.length === 0) return `Ok(${unknown})`;
@@ -83,8 +87,7 @@ function renderMatch(name: string, answers: Answer[]): string {
 function renderRead({ parts }: Answer): string {
 	if (!parts) return "reply.json()";
 	const headers = parts.headers.map(renderLiteral).join(", ");
-	const textTypes = parts.textTypes.map(renderLiteral).join(", ");
-	return `reply.parts(&[${headers}], &[${textTypes}])`;
+	return `reply.parts(&[${headers}], ${parts.isText})`;
 }
 
 /** Operations and types can have the same name, so types keep their module. */

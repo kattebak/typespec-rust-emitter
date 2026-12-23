@@ -152,6 +152,26 @@ async fn an_answer_the_types_refuse_names_the_operation_and_the_correlation_id()
 }
 
 #[tokio::test]
+async fn an_answer_of_the_right_type_from_something_else_is_unreadable() {
+    let list = ListLabels {
+        account_id: id("a"),
+        continuation_token: None,
+    };
+    let answer = ("200 OK\r\ncontent-type: text/html", r#"{"items":[]}"#);
+    let server = Server::new(&[answer]);
+    let error = Client::new(&server.address, None)
+        .send(&list)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "The server answered with status 200, but the answer can't be read: \
+         its content type is text/html\n\
+         (operation LabelOperations_listLabels, correlation id none)"
+    );
+}
+
+#[tokio::test]
 async fn an_operation_without_an_answer_answers_nothing() {
     let server = Server::new(&[("204 No Content", "")]);
     let delete = DeleteLabel {

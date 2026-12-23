@@ -20,7 +20,7 @@ import {
 import { getExtensions } from "@typespec/openapi";
 import { reportDiagnostic, stateKeys } from "./lib.js";
 import { claimName, toKebabCase, toSentence } from "./names.js";
-import type { Operation } from "./operations.js";
+import type { Answer, Operation } from "./operations.js";
 import type { Field, Member, TypeRef } from "./types.js";
 
 export interface Range {
@@ -58,8 +58,8 @@ export interface Command {
 	name: string;
 	doc: string;
 	operation: Operation;
-	/** Whether it needs a yes before it goes on. */
-	asksFirst: boolean;
+	/** What it does on the server. `Destroy` needs a yes before it goes on. */
+	effect: "Read" | "Change" | "Destroy";
 	permission?: string;
 	arguments: Argument[];
 	/**
@@ -70,8 +70,8 @@ export interface Command {
 	/** The type of the items, when the answer is a list, and the field that holds them. */
 	items?: { field?: string; type: TypeRef };
 	columns: string[];
-	/** The field of the answer that counts what the server didn't do. */
-	failures?: string;
+	/** The fields of its answers that count what the server didn't do. */
+	failures: string[];
 }
 
 /** Arguments the runtime adds to commands itself. */
@@ -101,9 +101,10 @@ function resolveCommand(
 ): Command {
 	const { http, request, body } = operation;
 	const target = http.operation;
-	const answer = operation.answers.find(({ isRefusal }) => !isRefusal)?.type;
+	const answers = operation.answers.filter(({ isRefusal }) => !isRefusal);
+	const answer = answers[0]?.body;
 	const answered = fieldsOf(answer);
-	// Without a mark, only a GET is sure to do no harm.
+	// Without a mark, only a GET or a HEAD is sure to do no harm.
 	const isGet = http.verb === "get" || http.verb === "head";
 	const effect = getToolEffect(program, target) ?? (isGet ? "Read" : "Destroy");
 	const token = answered.find(isPageToken);
@@ -128,7 +129,7 @@ function resolveCommand(
 
 	const about = [getSummary(program, target), getDoc(program, target)];
 	if (!about.some(Boolean)) {
-		about.push(toSentence(target.name), docOf(items?.type ?? answer));
+		about.push(toSentence(target.name), docOf(items?.type ?? answers[0]?.type));
 	}
 	const taken = new Set(TAKEN_ARGUMENTS);
 	const parameters = operation.parameters.flatMap(({ field, place }, index) => {
@@ -147,7 +148,7 @@ function resolveCommand(
 		name,
 		doc: about.filter(Boolean).join("\n\n"),
 		operation,
-		asksFirst: effect === "Destroy",
+		effect,
 		permission:
 			permissionExtension &&
 			getExtensions(program, target).get(permissionExtension as `x-${string}`),
@@ -155,8 +156,26 @@ function resolveCommand(
 		page,
 		items,
 		columns,
-		failures: answered.find((field) => hasMark(field, "@failureCount"))?.name,
+		failures: resolveFailures(program, answers),
 	};
+}
+
+/** A count that can be absent or isn't a number would hide a failure. */
+function resolveFailures(program: Program, answers: Answer[]): string[] {
+	const counts = answers
+		.flatMap(({ body }) => fieldsOf(body))
+		.filter((field) => hasMark(field, "@failureCount"));
+	for (const { name, type, optional, source } of counts) {
+		const { kind } = resolveKind(program, type, source);
+		if (source && (optional || kind !== "Integer")) {
+			reportDiagnostic(program, {
+				code: "invalid-failure-count",
+				format: { name },
+				target: source,
+			});
+		}
+	}
+	return [...new Set(counts.map(({ name }) => name))];
 }
 
 /** The fields of a struct are arguments of their own. Any other body is one. */

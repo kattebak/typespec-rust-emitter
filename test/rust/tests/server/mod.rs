@@ -2,7 +2,8 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread::JoinHandle;
 
-/// A server that gives these answers in turn, each a status with headers and a body.
+/// A server that gives these answers in turn, each a status with headers and a body. A body
+/// is JSON unless the headers say something else.
 pub struct Server {
     pub address: String,
     requests: JoinHandle<Vec<String>>,
@@ -14,8 +15,12 @@ impl Server {
             .iter()
             .map(|(head, body)| {
                 let length = body.len();
+                let json = match body.is_empty() || head.contains("content-type") {
+                    true => "",
+                    false => "\r\ncontent-type: application/json; charset=utf-8",
+                };
                 format!(
-                    "HTTP/1.1 {head}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+                    "HTTP/1.1 {head}{json}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
                 )
             })
             .collect();

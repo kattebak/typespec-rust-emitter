@@ -3,7 +3,7 @@ import { renderLiteral } from "./render.js";
 
 /** Writes the table that the command line is built from. */
 export function renderCommands(commands: Command[]): string {
-	return `use super::cli::{Argument, Choice, Command, Kind, Place};
+	return `use super::cli::{Argument, Choice, Command, Effect, Kind, Place};
 use super::{client, http};
 
 pub static COMMANDS: &[Command] = &[
@@ -35,7 +35,7 @@ function renderCommand(command: Command): string {
 			call: `&<${operation} as http::Operation>::CALL`,
 			check: `http::check::<${operation}>`,
 			read: `http::read_any::<${operation}>`,
-			asks_first: String(command.asksFirst),
+			effect: `Effect::${command.effect}`,
 			permission: renderOption(command.permission),
 			arguments: list === "" ? "&[]" : `&[\n${list}        ]`,
 			page: page
@@ -44,7 +44,7 @@ function renderCommand(command: Command): string {
 			is_list: String(command.items !== undefined),
 			items: renderOption(command.items?.field),
 			columns: renderList(command.columns),
-			failures: renderOption(command.failures),
+			failures: renderList(command.failures),
 		},
 		1,
 	);

@@ -135,12 +135,16 @@ function exactNumber(number: Numeric): number {
 	return number.asNumber() ?? Number.NaN;
 }
 
-/** What the body of an answer holds, and the headers that belong to it. */
+/** What an answer holds. */
 export interface Payload {
 	/** Absent when the answer is only a status. */
 	type?: TypeRef;
 	/** Set when the type is a struct of these headers and the body. */
-	parts?: { headers: string[]; textTypes: string[] };
+	parts?: { headers: string[]; isText: boolean };
+	/** The type of the body alone. */
+	body?: TypeRef;
+	/** What the body can be. Without any, the answer has no body. */
+	contentTypes: string[];
 }
 
 /**
@@ -169,7 +173,15 @@ export class TypeResolver {
 		const place = { owner, member: "Response" };
 		const payload = body && this.body(body, Visibility.Read, place);
 		const isText = body !== undefined && !isJson(body);
-		if (!isText && Object.keys(headers).length === 0) return { type: payload };
+		if (body?.property?.optional) {
+			this.#unsupported(body.property, "An answer that can lack its body");
+		}
+		const contentTypes = (body?.contentTypes ?? []).map((type) =>
+			type.split(";")[0].trim(),
+		);
+		if (!isText && Object.keys(headers).length === 0) {
+			return { type: payload, body: payload, contentTypes };
+		}
 
 		const status = typeof statusCodes === "object" ? "Range" : statusCodes;
 		const member = `Response${status === "*" ? "Default" : status}`;
@@ -191,10 +203,12 @@ export class TypeResolver {
 				],
 			}),
 		);
-		const textTypes = isText
-			? body.contentTypes.map((type) => type.split(";")[0].trim())
-			: [];
-		return { type: parts, parts: { headers: Object.keys(headers), textTypes } };
+		return {
+			type: parts,
+			parts: { headers: Object.keys(headers), isText },
+			body: payload,
+			contentTypes,
+		};
 	}
 
 	#header(name: string, header: ModelProperty, owner: Declared): Field {

@@ -17,8 +17,7 @@ pub struct Command {
     pub check: fn(&Value) -> serde_json::Result<()>,
     /// Reads an answer with the types of the contract.
     pub read: fn(Reply) -> Result<(), Error<()>>,
-    /// Whether it needs a yes, because the contract doesn't say that it is harmless.
-    pub asks_first: bool,
+    pub effect: Effect,
     pub permission: Option<&'static str>,
     pub arguments: &'static [Argument],
     /// The parameter and the field of the answer that hold the token of the next page. Only
@@ -29,8 +28,17 @@ pub struct Command {
     /// The field that holds the items. Without one the list is the whole answer.
     pub items: Option<&'static str>,
     pub columns: &'static [&'static str],
-    /// The field of the answer that counts what the server didn't do.
-    pub failures: Option<&'static str>,
+    /// The fields of its answers that count what the server didn't do.
+    pub failures: &'static [&'static str],
+}
+
+/// What an operation does on the server.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    Read,
+    Change,
+    /// Needs a yes, also when the contract doesn't say what the operation does.
+    Destroy,
 }
 
 pub struct Argument {
@@ -131,7 +139,7 @@ impl Command {
                 "Take the body from a JSON file, or - for standard input. Other arguments replace its fields",
             ));
         }
-        if self.asks_first {
+        if self.effect == Effect::Destroy {
             command = command.arg(flag("yes", "Go on without a question"));
         }
         if let Some(permission) = self.permission {
@@ -153,8 +161,12 @@ impl Command {
     /// Sends the operation and prints what the server answers, page after page.
     pub async fn run(&self, client: &Client, matches: &ArgMatches) -> Result<(), Error<()>> {
         match self.send(client, matches).await {
-            // The reader has seen enough, such as `head`. A refusal comes before this error.
-            Err(Error::Output(error)) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+            // The reader has seen enough, such as `head`. The result of a change has to arrive.
+            Err(Error::Output(error))
+                if error.kind() == ErrorKind::BrokenPipe && self.effect == Effect::Read =>
+            {
+                Ok(())
+            }
             result => result,
         }
     }
@@ -163,7 +175,7 @@ impl Command {
         let mut fields = self.fields(matches).map_err(Error::Invalid)?;
         (self.check)(&fields).map_err(|error| Error::Invalid(error.to_string()))?;
         self.check_limits(&fields).map_err(Error::Invalid)?;
-        if self.asks_first && !matches.get_flag("yes") {
+        if self.effect == Effect::Destroy && !matches.get_flag("yes") {
             self.confirm()?;
         }
         let is_json = matches.get_flag("json");
@@ -193,14 +205,11 @@ impl Command {
     }
 
     fn failures(&self, answer: Option<&Value>) -> Result<(), Error<()>> {
-        let count = self
-            .failures
-            .and_then(|name| Some((name, answer?.get(name)?)));
-        match count {
-            Some((name, count)) if *count != 0 => {
-                Err(Error::Incomplete(format!("{name} is {}", shown(count))))
-            }
-            _ => Ok(()),
+        let is_failure = |count: &&Value| **count != 0;
+        let count = |name| Some((name, answer?.get(name).filter(is_failure)?));
+        match self.failures.iter().find_map(count) {
+            Some((name, count)) => Err(Error::Incomplete(format!("{name} is {}", shown(count)))),
+            None => Ok(()),
         }
     }
 

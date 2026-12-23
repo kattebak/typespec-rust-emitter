@@ -26,8 +26,17 @@ pub struct Call {
     pub parameters: &'static [Parameter],
     /// The field that holds the body, and the content type of that body.
     pub body: Option<(&'static str, &'static str)>,
-    /// Every status that the contract has for the operation, as the first and the last of a range.
-    pub statuses: &'static [(u16, u16)],
+    /// Every answer that the contract has for the operation, the most exact status first.
+    pub answers: &'static [Form],
+}
+
+/// What an answer looks like, whatever its type is.
+#[derive(Debug)]
+pub struct Form {
+    /// The first and the last status that have it.
+    pub statuses: (u16, u16),
+    /// What the body can be. Without any, the answer has no body.
+    pub content_types: &'static [&'static str],
 }
 
 #[derive(Debug)]
@@ -61,17 +70,8 @@ impl Reply {
         serde_json::from_str(&self.text)
     }
 
-    /// Accepts an answer that is only a status. With a body it is another one, such as a
-    /// login page.
-    pub fn nothing(&self) -> serde_json::Result<()> {
-        match self.text.as_str() {
-            "" => Ok(()),
-            _ => Err(serde_json::Error::custom("the contract has no body for it")),
-        }
-    }
-
-    /// Reads a struct of headers and a body, which is JSON unless it has a type of text.
-    pub fn parts<T>(&self, names: &[&str], text_types: &[&str]) -> serde_json::Result<T>
+    /// Reads a struct of headers and a body.
+    pub fn parts<T>(&self, names: &[&str], is_text: bool) -> serde_json::Result<T>
     where
         T: serde::de::DeserializeOwned,
     {
@@ -81,16 +81,7 @@ impl Reply {
                 parts.insert((*name).to_owned(), value.into());
             }
         }
-        if !text_types.is_empty() {
-            let found = self.header("content-type").unwrap_or("none");
-            let essence = found.split(';').next().unwrap_or_default().trim();
-            if !text_types
-                .iter()
-                .any(|own| own.eq_ignore_ascii_case(essence))
-            {
-                let reason = format!("its content type is {found}");
-                return Err(serde_json::Error::custom(reason));
-            }
+        if is_text {
             parts.insert("body".to_owned(), self.text.as_str().into());
         } else if !self.text.is_empty() {
             parts.insert("body".to_owned(), self.json()?);
@@ -105,12 +96,32 @@ impl Reply {
     /// A status that the contract doesn't have can come from something before the server,
     /// such as a login page, so it never counts as done.
     pub fn is_refusal(&self) -> bool {
-        self.status >= 400 || !self.is_known()
+        self.status >= 400 || self.form().is_none()
     }
 
-    fn is_known(&self) -> bool {
-        let mut statuses = self.call.statuses.iter();
-        statuses.any(|(first, last)| (first..=last).contains(&&self.status))
+    fn form(&self) -> Option<&'static Form> {
+        let fits = |form: &&Form| (form.statuses.0..=form.statuses.1).contains(&self.status);
+        self.call.answers.iter().find(fits)
+    }
+
+    /// Holds the answer to what the contract has for its status, before a type reads it. A
+    /// type alone isn't enough: it can accept an answer that comes from something else.
+    fn check_form(&self) -> serde_json::Result<()> {
+        // `is_refusal` is about a status that the contract doesn't have.
+        let Some(Form { content_types, .. }) = self.form() else {
+            return Ok(());
+        };
+        let found = self.header("content-type").unwrap_or("none");
+        let essence = found.split(';').next().unwrap_or_default().trim();
+        let is_declared = |own: &&str| own.eq_ignore_ascii_case(essence);
+        let reason = match (content_types.is_empty(), self.text.is_empty()) {
+            (true, true) => return Ok(()),
+            (true, false) => "the contract has no body for it".to_owned(),
+            (false, true) => "it has no body".to_owned(),
+            _ if content_types.iter().any(is_declared) => return Ok(()),
+            _ => format!("its content type is {found}"),
+        };
+        Err(serde_json::Error::custom(reason))
     }
 
     /// What the log of the server knows this answer by.
@@ -184,7 +195,12 @@ impl<R> fmt::Display for Error<R> {
                 }
             }
             Self::Incomplete(reason) => write!(f, "Not everything was done: {reason}"),
-            Self::Output(source) => write!(f, "Can't write the answer: {source}"),
+            Self::Output(source) => {
+                write!(
+                    f,
+                    "The server accepted it, but the answer can't be written: {source}"
+                )
+            }
         }
     }
 }
@@ -201,7 +217,7 @@ fn write_causes(f: &mut fmt::Formatter<'_>, error: &reqwest::Error) -> fmt::Resu
 /// Without a clear answer to a change, only the person can find out.
 fn write_doubt(f: &mut fmt::Formatter<'_>, call: &Call) -> fmt::Result {
     match call.method {
-        "GET" => Ok(()),
+        "GET" | "HEAD" => Ok(()),
         _ => f.write_str("\nThe server may have done it. Look before you try again."),
     }
 }
@@ -216,7 +232,7 @@ fn write_refusal(f: &mut fmt::Formatter<'_>, reply: &Reply) -> fmt::Result {
         )?;
         return write_doubt(f, reply.call);
     }
-    let is_unknown = reply.status == 404 && !reply.is_known();
+    let is_unknown = reply.status == 404 && reply.form().is_none();
     if is_unknown || matches!(reply.status, 405 | 501) {
         let operation = reply.call.operation;
         return write!(
@@ -363,13 +379,13 @@ impl Client {
     }
 }
 
-/// Reads a reply as the types of the contract.
+/// Reads a reply as the contract has it: its status, its content type, whether it has a
+/// body, and then its type. The client and every command go through here.
 pub fn read<O: Operation>(reply: Reply) -> Result<O::Answer, Error<O::Refusal>> {
-    let read = if reply.is_refusal() {
-        O::refusal(&reply).map(Err)
-    } else {
-        O::answer(&reply).map(Ok)
-    };
+    let read = reply.check_form().and_then(|()| match reply.is_refusal() {
+        true => O::refusal(&reply).map(Err),
+        false => O::answer(&reply).map(Ok),
+    });
     let reply = Box::new(reply);
     match read {
         Ok(Ok(answer)) => Ok(answer),

@@ -95,6 +95,16 @@ function resolveOperation(
 		const optional = body?.property?.optional ?? false;
 		fields.push({ name: field, type, optional });
 	}
+	const answers = responses
+		.map((response) => resolveAnswer(program, resolver, response, owner))
+		.sort((a, b) => rank(a) - rank(b));
+	if (verb === "head" && answers.some(({ body }) => body)) {
+		reportDiagnostic(program, {
+			code: "unsupported-type",
+			format: { type: `The body in an answer to the HEAD of ${owner}` },
+			target: operation,
+		});
+	}
 	return {
 		id: resolveOperationId(program, operation),
 		http,
@@ -107,9 +117,7 @@ function resolveOperation(
 			resolveParameter(program, parameter, fields[index]),
 		),
 		body: body && type && { field, contentType: body.contentTypes[0], type },
-		answers: responses
-			.map((response) => resolveAnswer(program, resolver, response, owner))
-			.sort((a, b) => rank(a) - rank(b)),
+		answers,
 	};
 }
 
@@ -182,6 +190,7 @@ function resolveAnswer(
 			: firstStatus(statusCodes) >= 400;
 	return {
 		...payload,
+		contentTypes: payloads.flatMap(({ contentTypes }) => contentTypes),
 		statuses:
 			typeof statusCodes === "object"
 				? `${statusCodes.start}..=${statusCodes.end}`
