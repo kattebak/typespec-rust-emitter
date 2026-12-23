@@ -53,18 +53,12 @@ pack:
     mkdir -p build/package
     npm pack --pack-destination build/package
 
-# Install the file that `pack` made, from a path or an address, away from this folder, and
-# use it. Anything else that comes along has to be in the lockfile.
-installs package:
+# Install the file that `pack` made, away from this folder, and use it. Anything else that
+# comes along has to be in the lockfile.
+installs:
     #!/usr/bin/env bash
     set -euo pipefail
-    package={{ quote(package) }}
-    if [ -z "$package" ]; then
-        echo "There is no path or address to install the package from." >&2
-        exit 1
-    fi
-    if [ -f "$package" ]; then package=$(realpath "$package"); fi
-    integrity=sha512-$(openssl dgst -sha512 -binary build/package/*.tgz | openssl base64 -A)
+    package=$(realpath build/package/*.tgz)
     folder=$(mktemp -d)
     trap 'rm -rf "$folder"' EXIT
     cp package.json package-lock.json test/installs.mjs test/example/main.tsp "$folder"
@@ -73,6 +67,6 @@ installs package:
     npm ci --omit=dev --ignore-scripts --no-audit --no-fund
     cp package-lock.json locked.json
     npm install --omit=dev --ignore-scripts --no-audit --no-fund "$package"
-    node installs.mjs "$integrity"
+    node installs.mjs
     node_modules/.bin/tsp compile main.tsp --emit @kattebak/typespec-rust-emitter --output-dir "$folder/out"
     test -s out/@kattebak/typespec-rust-emitter/commands.rs

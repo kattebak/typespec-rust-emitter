@@ -47,7 +47,7 @@ jobs:
       - run: just generate
       - run: just rust
       - run: just pack
-      - run: just installs build/package/*.tgz
+      - run: just installs
       - uses: actions/upload-artifact@v7
         with:
           name: package
@@ -64,19 +64,15 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-    outputs:
-      address: ${{ steps.release.outputs.address }}
-      is-older: ${{ steps.release.outputs.is-older }}
     steps:
       - uses: actions/download-artifact@v8
         with:
           name: package
           path: package
 
-      # It can break off anywhere, and a rerun goes on from what it finds. Only the last
-      # step of a release publishes it, so a draft is one that broke off.
+      # `check` installed this very file, and it is published last, so a published file is a
+      # checked one. A run that breaks off leaves a draft, and a rerun makes its own.
       - name: Put the version on a release, unless it has one
-        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -84,55 +80,12 @@ jobs:
           file=$(basename package/*.tgz)
           version=${file#kattebak-typespec-rust-emitter-}
           version=v${version%.tgz}
-          drafts=$(gh api --paginate "repos/{owner}/{repo}/releases" --jq ".[] | select(.tag_name == \"$version\") | .draft")
-          case $drafts in
-            "")
-              gh release create "$version" "package/$file" --target "$GITHUB_SHA" --generate-notes
-              ;;
-            *false*)
-              # Where this commit is, seen from the released one.
-              place=$(gh api "repos/{owner}/{repo}/compare/$version...$GITHUB_SHA" --jq .status)
-              if [ "$place" = ahead ]; then
-                echo "An older commit released $version."
-                echo "is-older=true" >> "$GITHUB_OUTPUT"
-                exit
-              elif [ "$place" != identical ]; then
-                echo "::error::$version is released from another commit, which isn't an older one."
-                exit 1
-              fi
-              ;;
-            *)
-              gh release upload "$version" "package/$file" --clobber
-              gh release edit "$version" --target "$GITHUB_SHA" --draft=false
-              ;;
-          esac
-          echo "address=$GITHUB_SERVER_URL/$GH_REPO/releases/download/$version/$file" >> "$GITHUB_OUTPUT"
-
-  # Installs what users download, without a token.
-  installs:
-    if: needs.release.outputs.is-older != 'true'
-    needs: release
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: extractions/setup-just@v4
-        with:
-          just-version: 1.59.0
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: package
-          path: build/package
-
-      - run: just installs "$ADDRESS"
-        env:
-          ADDRESS: ${{ needs.release.outputs.address }}
+          published=$(gh api --paginate "repos/{owner}/{repo}/releases" --jq ".[] | select(.tag_name == \"$version\" and (.draft | not)) | .html_url")
+          if [ -n "$published" ]; then
+            echo "$version is released already: $published"
+            exit
+          fi
+          release=$(gh api "repos/{owner}/{repo}/releases" -f tag_name="$version" -f target_commitish="$GITHUB_SHA" -F draft=true -F generate_release_notes=true --jq .id)
+          digest=$(gh api --method POST "https://uploads.github.com/repos/$GH_REPO/releases/$release/assets?name=$file" -H "Content-Type: application/gzip" --input "package/$file" --jq .digest)
+          echo "${digest#sha256:}  package/$file" | sha256sum --check
+          gh api --method PATCH "repos/{owner}/{repo}/releases/$release" -F draft=false --jq .html_url
