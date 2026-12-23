@@ -242,8 +242,10 @@ export class TypeResolver {
 		if (isStandard && scalar.name in SCALARS) {
 			return { kind: "builtin", name: SCALARS[scalar.name] };
 		}
-		if (!scalar.baseScalar) return this.#unsupported(scalar);
-		const base = this.#builtin(scalar.baseScalar, place);
+		const base =
+			!isStandard && scalar.baseScalar
+				? this.#builtin(scalar.baseScalar, place)
+				: undefined;
 		if (!base) return this.#unsupported(scalar);
 		return this.#declare(scalar, Visibility.Read, place, () => ({
 			kind: "newtype",

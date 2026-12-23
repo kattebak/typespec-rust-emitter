@@ -13,6 +13,7 @@ interface Schema {
 	additionalProperties?: Schema;
 	allOf?: Schema[];
 	anyOf?: Schema[];
+	discriminator?: { mapping?: Record<string, string> };
 	enum?: unknown[];
 	items?: Schema;
 	oneOf?: Schema[];
@@ -67,7 +68,10 @@ function flatten(schema: Schema): Schema {
  */
 function sample(reference: Schema, newer: boolean, depth = 0): unknown[] {
 	const schema = resolve(reference);
-	const variants = schema.anyOf ?? schema.oneOf;
+	const mapping = Object.values(schema.discriminator?.mapping ?? {});
+	const derived = mapping.map(($ref) => ({ $ref }));
+	const variants =
+		derived.length > 0 ? derived : (schema.anyOf ?? schema.oneOf);
 	if (variants) {
 		const reached = depth > FULL_DEPTH ? variants.slice(-1) : variants;
 		return reached.flatMap((variant) => sample(variant, newer, depth + 1));
@@ -143,9 +147,9 @@ const arms = Object.keys(schemas).map((schema) => {
 	const type = toTypeName(schema.split(".").pop() as string);
 	return `        ${JSON.stringify(schema)} => through::<contract::types::${type}>(json),`;
 });
-const table = `use crate::{through, ${name} as contract};
+const table = `use crate::{through, Outcome, ${name} as contract};
 
-pub fn send(schema: &str, json: &str) -> serde_json::Result<serde_json::Value> {
+pub fn send(schema: &str, json: &str) -> serde_json::Result<Outcome> {
     match schema {
 ${arms.join("\n")}
         _ => unreachable!("{schema}"),

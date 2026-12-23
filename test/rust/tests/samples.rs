@@ -1,9 +1,10 @@
-use samples::{example_samples, remit_samples};
+use samples::{example_samples, remit_samples, Outcome};
 use serde_json::Value;
 
-type Send = fn(&str, &str) -> serde_json::Result<Value>;
+type Send = fn(&str, &str) -> serde_json::Result<Outcome>;
 
-/// Every sample of a file has to come out of its type as it went in.
+/// Every sample has to come out of its type as it went in. An unknown value does so
+/// too, so a sample of the contract may hold none, and one of a newer server has to.
 fn sweep(contract: &str, file: &str, send: Send) {
     let path = format!(
         "{}/../../build/{contract}/{file}.json",
@@ -13,12 +14,18 @@ fn sweep(contract: &str, file: &str, send: Send) {
     let samples: Vec<(String, String)> = serde_json::from_str(&text).unwrap();
     let faults: Vec<String> = samples
         .iter()
-        .filter_map(|(schema, json)| match send(schema, json) {
-            Err(error) => Some(format!("{schema} refused {json}: {error}")),
-            Ok(value) if value != serde_json::from_str::<Value>(json).unwrap() => {
-                Some(format!("{schema} changed {json} to {value}"))
-            }
-            Ok(_) => None,
+        .filter_map(|(schema, json)| {
+            let fault = match send(schema, json) {
+                Err(error) => format!("refused: {error}"),
+                Ok(outcome) if outcome.json != serde_json::from_str::<Value>(json).unwrap() => {
+                    format!("changed to {}", outcome.json)
+                }
+                Ok(outcome) if outcome.has_unknown != (file == "newer") => {
+                    format!("holds an unknown value: {}", outcome.has_unknown)
+                }
+                Ok(_) => return None,
+            };
+            Some(format!("{schema} {json} {fault}"))
         })
         .collect();
     println!(
