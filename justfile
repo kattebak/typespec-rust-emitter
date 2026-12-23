@@ -64,7 +64,7 @@ installs package:
         exit 1
     fi
     if [ -f "$package" ]; then package=$(realpath "$package"); fi
-    integrity=sha512-$(openssl dgst -sha512 -binary build/package/*.tgz | base64 --wrap 0)
+    integrity=sha512-$(openssl dgst -sha512 -binary build/package/*.tgz | openssl base64 -A)
     folder=$(mktemp -d)
     trap 'rm -rf "$folder"' EXIT
     cp package.json package-lock.json test/installs.mjs test/example/main.tsp "$folder"
