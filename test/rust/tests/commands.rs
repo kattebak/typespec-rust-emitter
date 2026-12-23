@@ -34,6 +34,13 @@ fn run(program: &str, address: &str, arguments: &[&str], input: &str) -> Outcome
     }
 }
 
+/// Runs a command line in a terminal, where `input` is what a person types.
+fn run_in_terminal(program: &str, address: &str, arguments: &[&str], input: &str) -> Outcome {
+    let line = [&[program], arguments].concat().join(" ");
+    let script = ["--quiet", "--return", "--command", &line, "/dev/null"];
+    run("script", address, &script, input)
+}
+
 fn body(request: &str) -> &str {
     request.split_once("\r\n\r\n").unwrap().1
 }
@@ -620,7 +627,8 @@ fn only_what_the_contract_calls_harmless_goes_on_without_a_question() {
         (&["--to", "yard", "--for-good=false"], ""),
         (&["--input", "-"], r#"{"to":"park"}"#),
         (&["--input", "-", "--to", "park"], r#"{"to":"moon"}"#),
-        (&["--to", "moon", "--for-good", "--yes"], ""),
+        (&["--to", "moon", "--yes"], ""),
+        (&["--to", "moon", "--for-good=false", "--yes"], ""),
     ] {
         let server = Server::new(&[done]);
         let all = [&travel[..], arguments].concat();
@@ -633,12 +641,7 @@ fn only_what_the_contract_calls_harmless_goes_on_without_a_question() {
         (&["--to", "moon"], ""),
         (&["--to", "Park"], ""),
         (&["--for-good=false"], ""),
-        (&["--to", "park", "--for-good"], ""),
-        (&["--input", "-"], r#"{"to":"park","forGood":true}"#),
-        (
-            &["--input", "-"],
-            r#"{"to":"park","forGood":false,"forGood":true}"#,
-        ),
+        (&["--input", "-"], r#"{"to":"moon","forGood":false}"#),
         (&["--input", "-", "--to", "moon"], r#"{"to":"park"}"#),
     ] {
         let all = [&travel[..], arguments].concat();
@@ -646,6 +649,68 @@ fn only_what_the_contract_calls_harmless_goes_on_without_a_question() {
         let question = "may be impossible to undo. Add --yes";
         assert_eq!(outcome.code, 2, "{all:?}: {}", outcome.stderr);
         assert!(outcome.stderr.contains(question), "{}", outcome.stderr);
+    }
+}
+
+#[test]
+fn a_field_that_needs_a_person_is_refused_without_a_terminal() {
+    for (arguments, input) in [
+        (&["--to", "park", "--for-good"][..], ""),
+        (&["--to", "park", "--for-good", "--yes"], ""),
+        (&["--to", "moon", "--for-good", "--yes"], ""),
+        (
+            &["--input", "-", "--yes"],
+            r#"{"to":"park","forGood":true}"#,
+        ),
+        (
+            &["--input", "-", "--yes"],
+            r#"{"to":"park","forGood":false,"forGood":true}"#,
+        ),
+    ] {
+        let all = [&["pets", "travel"], arguments].concat();
+        let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, input);
+        assert_eq!(outcome.code, 2, "{all:?}");
+        assert_eq!(
+            outcome.stderr,
+            "pets travel with --for-good may be impossible to undo. A person has to confirm it in a terminal, and --yes doesn't count.\n"
+        );
+    }
+}
+
+#[test]
+fn only_an_answer_in_a_terminal_confirms_a_field_that_needs_a_person() {
+    let question = "pets travel with --for-good may be impossible to undo. Go on? [y/N]";
+    let travel = ["pets", "travel", "--to", "park", "--for-good", "--yes"];
+    let outcome = run_in_terminal(EXAMPLE, "http://127.0.0.1:9", &travel, "n\n");
+    assert_eq!(outcome.code, 2, "{}", outcome.stdout);
+    assert!(outcome.stdout.contains(question), "{}", outcome.stdout);
+    assert!(outcome.stdout.contains("Nothing was sent."));
+
+    let done = ("200 OK", r#"{"moved":["7"],"left":[]}"#);
+    let server = Server::new(&[done]);
+    let outcome = run_in_terminal(EXAMPLE, &server.address, &travel, "y\n");
+    assert_eq!(outcome.code, 0, "{}", outcome.stdout);
+    assert!(outcome.stdout.contains(question), "{}", outcome.stdout);
+    server.requests();
+
+    // Without the field nobody is asked.
+    let server = Server::new(&[done]);
+    let travel = ["pets", "travel", "--to", "moon", "--yes"];
+    let outcome = run_in_terminal(EXAMPLE, &server.address, &travel, "");
+    assert_eq!(outcome.code, 0, "{}", outcome.stdout);
+    assert!(!outcome.stdout.contains("Go on?"), "{}", outcome.stdout);
+    server.requests();
+}
+
+#[test]
+fn help_says_what_needs_a_person() {
+    let help = run(EXAMPLE, "", &["pets", "travel", "--help"], "").stdout;
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for sentence in [
+        "Unless this is false, a person has to confirm it in a terminal, and --yes doesn't count.",
+        "Go on without a question, except the one about --for-good",
+    ] {
+        assert!(help.contains(sentence), "{help}");
     }
 }
 

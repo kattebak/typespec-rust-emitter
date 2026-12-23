@@ -56,6 +56,7 @@ function unixTime(
 
 /** The compiler keeps these marks with the property, also where a model spreads it. */
 function harmlessWhen(_: DecoratorContext, _target: ModelProperty): void {}
+function needsPerson(_: DecoratorContext, _target: ModelProperty): void {}
 function failureCount(_: DecoratorContext, _target: ModelProperty): void {}
 
 export const $decorators = {
@@ -64,6 +65,7 @@ export const $decorators = {
 		commandColumns,
 		notCommand,
 		harmlessWhen,
+		needsPerson,
 		unixTime,
 		failureCount,
 	},

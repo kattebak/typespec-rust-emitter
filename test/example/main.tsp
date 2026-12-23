@@ -186,7 +186,7 @@ model Visit {
 
 model Trip {
   @harmlessWhen("park", "yard") to?: string;
-  @harmlessWhen(false) forGood?: boolean = false;
+  @harmlessWhen(false) @needsPerson forGood?: boolean = false;
 }
 
 model Checkup {

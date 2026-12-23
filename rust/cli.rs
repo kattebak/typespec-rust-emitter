@@ -51,6 +51,9 @@ pub enum Effect {
     /// Needs a yes, also when the contract doesn't say what the operation does. A field that
     /// is harmless can make it unnecessary.
     Destroy,
+    /// The same, but only a person can confirm a value of these arguments that isn't
+    /// harmless, and `--yes` doesn't count.
+    DestroyByPerson(&'static [&'static str]),
 }
 
 /// Where a value of the contract has numbers that are times.
@@ -228,8 +231,15 @@ impl Command {
                 "Take the body from a JSON file, or - for standard input. Other arguments replace its fields",
             ));
         }
-        if self.effect == Effect::Destroy {
-            command = command.arg(flag("yes", "Go on without a question"));
+        let yes = flag("yes", "Go on without a question");
+        match self.effect {
+            Effect::Read | Effect::Change => {}
+            Effect::Destroy => command = command.arg(yes),
+            Effect::DestroyByPerson(names) => {
+                let names = names.join(" and --");
+                let help = format!("Go on without a question, except the one about --{names}");
+                command = command.arg(yes.help(help));
+            }
         }
         match self.permissions {
             [] => {}
@@ -269,9 +279,11 @@ impl Command {
         let mut fields = self.fields(matches).map_err(Error::Invalid)?;
         (self.check)(&fields).map_err(|error| Error::Invalid(error.to_string()))?;
         self.check_limits(&fields).map_err(Error::Invalid)?;
-        let can_harm = self.effect == Effect::Destroy && !self.is_harmless(&fields);
-        if can_harm && !matches.get_flag("yes") {
-            self.confirm()?;
+        let can_harm =
+            !matches!(self.effect, Effect::Read | Effect::Change) && !self.is_harmless(&fields);
+        let for_person = self.for_person(&fields);
+        if for_person.is_some() || (can_harm && !matches.get_flag("yes")) {
+            self.confirm(for_person)?;
         }
         let is_json = matches.get_flag("json");
         let mut listing = Listing::default();
@@ -338,21 +350,38 @@ impl Command {
     /// Whether every field that can make the operation erase or send says that it doesn't.
     fn is_harmless(&self, fields: &Value) -> bool {
         let mut marked = self.arguments.iter().filter_map(|argument| {
-            let (values, is_when_absent) = argument.harmless?;
-            Some(match self.sent(argument, fields) {
-                Some(value) => {
-                    let text = value.to_string();
-                    // The contract writes 1.0 as 1.
-                    let whole = text.strip_suffix(".0").unwrap_or(&text);
-                    values.contains(&text.as_str()) || values.contains(&whole)
-                }
-                None => is_when_absent,
-            })
+            let (_, is_when_absent) = argument.harmless?;
+            Some(
+                self.sends_harmless(argument, fields)
+                    .unwrap_or(is_when_absent),
+            )
         });
         // Without any, nothing says so.
         marked
             .next()
             .is_some_and(|first| first && marked.all(|own| own))
+    }
+
+    /// Whether the value in the request is one that erases or sends nothing. `None` when the
+    /// request has no value, or the contract doesn't say.
+    fn sends_harmless(&self, argument: &Argument, fields: &Value) -> Option<bool> {
+        let (values, _) = argument.harmless?;
+        let text = self.sent(argument, fields)?.to_string();
+        // The contract writes 1.0 as 1.
+        let whole = text.strip_suffix(".0").unwrap_or(&text);
+        Some(values.contains(&text.as_str()) || values.contains(&whole))
+    }
+
+    /// The argument that makes this request one that only a person can confirm.
+    fn for_person(&self, fields: &Value) -> Option<&'static str> {
+        let Effect::DestroyByPerson(names) = self.effect else {
+            return None;
+        };
+        self.arguments
+            .iter()
+            .filter(|own| names.contains(&own.name))
+            .find(|own| self.sends_harmless(own, fields) == Some(false))
+            .map(|own| own.name)
     }
 
     /// What the request has for an argument, also when it comes from `--input`.
@@ -418,11 +447,17 @@ impl Command {
         Ok(fields.into())
     }
 
-    fn confirm(&self) -> Result<(), Error<()>> {
-        let name = self.name.join(" ");
+    fn confirm(&self, for_person: Option<&str>) -> Result<(), Error<()>> {
+        let mut name = self.name.join(" ");
+        if let Some(argument) = for_person {
+            name += &format!(" with --{argument}");
+        }
         if !std::io::stdin().is_terminal() {
-            let reason =
-                format!("{name} may be impossible to undo. Add --yes to go on without a question.");
+            let way = match for_person {
+                Some(_) => "A person has to confirm it in a terminal, and --yes doesn't count.",
+                None => "Add --yes to go on without a question.",
+            };
+            let reason = format!("{name} may be impossible to undo. {way}");
             return Err(Error::Invalid(reason));
         }
         let about = first_sentence(self.help);

@@ -4,6 +4,7 @@ import { resolvePath } from "@typespec/compiler";
 import { createTester } from "@typespec/compiler/testing";
 import { resolveCommands } from "./commands.js";
 import { resolveContract } from "./operations.js";
+import { renderCommands } from "./render-commands.js";
 import { renderTimesModule } from "./render-times.js";
 
 const tester = createTester(resolvePath(import.meta.dirname, ".."), {
@@ -281,6 +282,57 @@ test("a field makes an operation harmless only with a value the contract names",
 		],
 	] as const) {
 		assert.deepEqual(await harmless(`/** x */ ${code}`), ["Destroy", expected]);
+	}
+});
+
+test("only a field with the mark needs a person, and its help says so", async () => {
+	const effects = async (code: string) => {
+		const { commands, codes } = await resolve(`/** x */ ${code}`);
+		assert.deepEqual(codes, [], code);
+		const text = renderCommands(commands);
+		const notes = text.match(/Unless this is .*(?=",)/g) ?? [];
+		return [/effect: Effect::(.*),/.exec(text)?.[1], ...notes];
+	};
+	const note = (values: string) =>
+		`Unless this is ${values}, a person has to confirm it in a terminal, and --yes doesn't count.`;
+	for (const [code, ...expected] of [
+		[
+			"@delete op drop(@query @harmlessWhen(false) forGood?: boolean = false): void;",
+			"Destroy",
+		],
+		[
+			"@delete op drop(@query @needsPerson @harmlessWhen(false) forGood?: boolean = false, @query @harmlessWhen(0) force?: int32): void;",
+			'DestroyByPerson(&["for-good"])',
+			note("false"),
+		],
+		[
+			"@toolEffect(ToolEffect.Change) @post op drop(@body input: { @harmlessWhen(0, 1) @needsPerson level: int32 }): void;",
+			'DestroyByPerson(&["level"])',
+			note("0 or 1"),
+		],
+		// Without the field, a patch leaves what the server has.
+		[
+			"@patch(#{ implicitOptionality: true }) op drop(@body input: { @harmlessWhen(false) @needsPerson forGood?: boolean }): void;",
+			'DestroyByPerson(&["for-good"])',
+			note("false"),
+		],
+	]) {
+		assert.deepEqual(await effects(code), expected, code);
+	}
+});
+
+test("a field that needs a person where a command can't tell is refused", async () => {
+	for (const field of [
+		"@needsPerson forGood: boolean",
+		// Without the field the command could erase, and --yes would be enough.
+		"@harmlessWhen(false) @needsPerson forGood?: boolean",
+		"@harmlessWhen(false) @needsPerson forGood?: boolean = true",
+		"inner: { @needsPerson forGood: boolean }",
+	]) {
+		const { codes } = await resolve(
+			`/** x */ @post op drop(@body input: { ${field} }): void;`,
+		);
+		assert.deepEqual(codes, ["misplaced-mark"], field);
 	}
 });
 

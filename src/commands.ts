@@ -67,6 +67,8 @@ export interface Argument {
 	emptiedBy?: { name: string; doc: string };
 	/** The values, as JSON, with which the operation erases or sends nothing. */
 	harmless?: { values: string[]; isWhenAbsent: boolean };
+	/** Whether only a person can confirm a value that isn't harmless. */
+	needsPerson: boolean;
 	/** The property of the contract. */
 	source?: ModelProperty;
 }
@@ -332,10 +334,19 @@ function resolveArgument(
 		!isList && items && canBeEmpty(items) && field.optional
 			? `[] sends an empty list. Without this, ${withoutList(isPatch)}.`
 			: undefined;
+	const harmless = source && resolveHarmless(program, source, isPatch);
+	// Otherwise a request without the field could erase, and `--yes` would be enough for it.
+	const isSafeWithout = !field.optional || isPatch || harmless?.isWhenAbsent;
+	const needsPerson = Boolean(
+		harmless && isSafeWithout && hasMark(field, "@needsPerson"),
+	);
+	const warning = needsPerson
+		? `Unless this is ${harmless?.values.join(" or ")}, a person has to confirm it in a terminal, and --yes doesn't count.`
+		: undefined;
 	return {
 		name: claimName(name, taken, "-value"),
 		place: "Body",
-		doc: [field.doc ?? docOf(item), note].filter(Boolean).join("\n\n"),
+		doc: [field.doc ?? docOf(item), note, warning].filter(Boolean).join("\n\n"),
 		kind,
 		isRequired: !field.optional && fallback === undefined,
 		items: isList ? items : undefined,
@@ -345,7 +356,8 @@ function resolveArgument(
 			isNullable && kind.kind !== "Json"
 				? claimName(`no-${plain}`, taken, "-value")
 				: undefined,
-		harmless: source && resolveHarmless(program, source, isPatch),
+		harmless,
+		needsPerson,
 		source,
 	};
 }
