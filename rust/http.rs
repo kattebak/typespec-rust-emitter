@@ -140,7 +140,7 @@ impl Reply {
         matches!(self.status, ..400 | 429 | 500..)
     }
 
-    /// What the log of the server knows this answer by.
+    /// The command, and the id that finds this answer in the log of the server.
     fn trace(&self) -> String {
         let id = self.header("x-correlation-id").unwrap_or("none");
         let name = self.call.name;
@@ -248,14 +248,6 @@ fn write_refusal(f: &mut fmt::Formatter<'_>, reply: &Reply) -> fmt::Result {
         )?;
         return write_doubt(f, reply.call);
     }
-    let is_unknown = reply.status == 404 && reply.form().is_none();
-    if is_unknown || matches!(reply.status, 405 | 501) {
-        let name = reply.call.name;
-        return write!(
-            f,
-            "The server doesn't know \"{name}\". It is older than this program."
-        );
-    }
     let body: Value = reply.json().unwrap_or_default();
     match body["message"].as_str() {
         Some(message) => f.write_str(&visible(message))?,
@@ -270,6 +262,14 @@ fn write_refusal(f: &mut fmt::Formatter<'_>, reply: &Reply) -> fmt::Result {
     }
     if reply.status >= 500 {
         write!(f, "\n({})", reply.trace())?;
+    }
+    // A record that isn't there yet, a wrong address or a proxy gives these too.
+    if matches!(reply.status, 404 | 405 | 501) && reply.form().is_none() {
+        let (status, name) = (reply.status, reply.call.name);
+        write!(
+            f,
+            "\nThe contract has no {status} for \"{name}\". The server may be older than this program."
+        )?;
     }
     match reply.is_doubtful() {
         true => write_doubt(f, reply.call),

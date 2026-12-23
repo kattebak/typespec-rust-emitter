@@ -1,3 +1,4 @@
+import { joinLines } from "./help.js";
 import { claimName, toFieldName, toPascalCase } from "./names.js";
 import type { Declaration, Field, Literal, Shape, TypeRef } from "./types.js";
 
@@ -193,10 +194,9 @@ export function sizeOf(type: TypeRef, owners: Declaration[] = []): number {
 function renderDoc(doc: string | undefined, depth: number): string {
 	if (!doc) return "";
 	const indent = "    ".repeat(depth);
-	return doc
-		.trim()
-		.split(/\r?\n/)
-		.map((line) => `${`${indent}/// ${line.trim()}`.trimEnd()}\n`)
+	return joinLines(doc)
+		.split("\n")
+		.map((line) => `${`${indent}/// ${line}`.trimEnd()}\n`)
 		.join("");
 }
 

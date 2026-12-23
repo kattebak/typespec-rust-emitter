@@ -305,19 +305,28 @@ async fn a_change_is_never_sent_twice() {
 }
 
 #[tokio::test]
-async fn a_server_that_lacks_the_operation_is_older() {
-    let server = Server::new(&[(
-        "404 Not Found",
-        r#"{"code":"not_found","message":"Not found"}"#,
-    )]);
-    let error = Client::new(&server.address, None)
-        .send(&GetConfig {})
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "The server doesn't know \"config get\". It is older than this program."
-    );
+async fn a_404_that_the_contract_lacks_may_come_from_an_older_server() {
+    let refusal = r#"{"code":"not_found","message":"No settings yet"}"#;
+    for (answer, first) in [
+        (("404 Not Found", refusal), "No settings yet (not_found)"),
+        (
+            ("404 Not Found\r\ncontent-type: text/html", "<html>"),
+            "The server answered with status 404",
+        ),
+    ] {
+        let server = Server::new(&[answer]);
+        let error = Client::new(&server.address, None)
+            .send(&GetConfig {})
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{first}\nThe contract has no 404 for \"config get\". \
+                 The server may be older than this program."
+            )
+        );
+    }
 }
 
 #[tokio::test]

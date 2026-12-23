@@ -225,7 +225,7 @@ function canBeEmpty({ min }: Range): boolean {
 
 /** In a patch, a field that isn't there keeps the value it has. */
 function withoutList(isPatch: boolean): string {
-	return isPatch ? "the list stays as it is" : "no list is sent";
+	return isPatch ? "the server keeps what it has" : "no list is sent";
 }
 
 /** A list, or one text with spaces between them like the `scope` of OAuth. */
@@ -323,8 +323,9 @@ function resolveArgument(
 					max: limit(program, getMaxItemsAsNumeric, source),
 				}
 			: undefined;
+	// In a patch the default would replace the value that the server has.
 	const fallback =
-		source && !field.optional && !isList
+		source && !field.optional && !isList && !isPatch
 			? resolveFallback(program, source, kind)
 			: undefined;
 	const note =

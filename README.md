@@ -70,7 +70,7 @@ async fn main() -> ExitCode {
 
 **Arguments.** What is in the path comes first, by position. Everything else has a name, also each field of the body.
 
-- A list takes more values: `--ids a b`. In a body, `--empty-ids` sends a list without values. The help says what happens without either one: in a `PATCH` the list stays as it is, and otherwise no list is sent. A list with a `@minItems` above 0 has no such argument.
+- A list takes more values: `--ids a b`. In a body, `--empty-ids` sends a list without values. The help says what happens without either one: in a `PATCH` the server keeps what it has, and otherwise no list is sent. A list with a `@minItems` above 0 has no such argument.
 - A structure takes JSON, and so does a list of them, where `[]` is the empty one.
 - A field that can be `null` also has `--no-<name>`.
 - A `@secret` takes a file, `--password-file`, so that it stays out of the list of processes. `-` is standard input.
@@ -159,7 +159,7 @@ Only an operation that reads is ever sent again: a `GET` or a `HEAD`, or one wit
 
 A change is sent once. A 429 doesn't prove that the server did nothing, and neither does a 500, so the text of both warns that the change may have been made.
 
-A 404 from an operation that has none in the contract means that the server is older than the program, and the text says so. Where the contract does have a 404, the two look the same, and the server's own sentence is shown.
+A 404, a 405 or a 501 that the contract doesn't have can come from a server that is older than the program. It can also be about a record that isn't there yet, or come from a wrong address or a proxy. So the text has the server's own sentence first, and then says that the server may be older.
 
 ## Types
 
@@ -214,6 +214,19 @@ These are `unsupported-type`:
 - Tuples.
 - A cookie, a parameter that is a structure, and a path parameter that is optional, a list or keeps its slashes.
 - Two answers with one status and different types, an answer that can lack its body, and a body in the answer to a `HEAD`.
+
+## From 0.2.0 to 0.3.0
+
+Most programs compile without a change. These are the exceptions:
+
+- **An answer or a refusal of more than 200 bytes is in a `Box`** when its enum has a variant for each status. Reading its fields still compiles. Write `*answer` for the value itself, and `Box::new(...)` where you make one. A pattern can't look inside a `Box`, so `Ok(Pet { id, .. })` becomes `Ok(pet)`, with `let Pet { id, .. } = *pet;` after it.
+- **Three structs have a new field**, for who builds them by hand: `http::Call` has `name`, `cli::Command` has `heads` and `cli::Argument` has `emptied_by`.
+
+These change what a command does or prints, for who has a script or a test on it:
+
+- An error has the command and not the operation id. After a 404, a 405 or a 501 that the contract doesn't have, it starts with the server's own sentence.
+- The heads of a table are words: `ACCOUNT ID`, and not `ACCOUNTID`. `--json` is the same.
+- In the body of a `PATCH`, a field that isn't optional and has a default is now a required argument. The command sent that default before, over the value that the server had.
 
 ## Work on it
 

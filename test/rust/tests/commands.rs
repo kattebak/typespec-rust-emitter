@@ -301,7 +301,7 @@ fn help_joins_the_lines_of_a_paragraph_and_keeps_a_list() {
         "Change who walks and where.\n\nNobody walks alone.\n",
         "Where to go, which can be more than one place:\n",
         " - the park, or the yard\n",
-        "Without this and --places, the list stays as it is",
+        "Without this and --places, the server keeps what it has",
     ] {
         assert!(help.contains(text), "{help}");
     }
