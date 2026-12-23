@@ -1,0 +1,27 @@
+{
+	"name": "@kattebak/typespec-rust-emitter",
+	"version": "0.0.0",
+	"private": true,
+	"description": "TypeSpec emitter that writes Rust types from HTTP operations",
+	"type": "module",
+	"main": "dist/index.js",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/kattebak/typespec-rust-emitter.git"
+	},
+	"license": "MIT",
+	"dependencies": {
+		"@typespec/compiler": "^1.19.0",
+		"@typespec/http": "^1.19.0"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.12",
+		"@kattebak/typespec-drizzle-orm-generator": "^6.4.0",
+		"@types/node": "^22.20.8",
+		"@typespec/openapi": "^1.19.0",
+		"@typespec/openapi3": "^1.19.0",
+		"tsx": "^4.23.16",
+		"typescript": "^5.9.3",
+		"typespec-electrodb-emitter": "^6.1.0"
+	}
+}

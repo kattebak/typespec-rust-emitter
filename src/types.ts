@@ -1,0 +1,572 @@
+import {
+	type Enum,
+	getDiscriminatedUnion,
+	getDiscriminatedUnionFromInheritance,
+	getDiscriminator,
+	getDoc,
+	getEncode,
+	getFriendlyName,
+	getNamespaceFullName,
+	getTypeName,
+	isArrayModelType,
+	isNeverType,
+	isNullType,
+	type Model,
+	type ModelProperty,
+	type Program,
+	resolveEncodedName,
+	type Scalar,
+	type Type,
+	type Union,
+	type UnionVariant,
+} from "@typespec/compiler";
+import {
+	createMetadataInfo,
+	getAllHttpServices,
+	getVisibilitySuffix,
+	type HttpPayloadBody,
+	type MetadataInfo,
+	resolveRequestVisibility,
+	Visibility,
+} from "@typespec/http";
+import { reportDiagnostic } from "./lib.js";
+import { toPascalCase, toTypeName } from "./names.js";
+
+export type TypeRef =
+	| { kind: "builtin"; name: string }
+	| { kind: "option"; of: TypeRef }
+	| { kind: "list"; of: TypeRef }
+	| { kind: "map"; of: TypeRef }
+	| { kind: "declared"; declaration: Declaration };
+
+export interface Field {
+	name: string;
+	doc?: string;
+	type: TypeRef;
+	optional: boolean;
+}
+
+export type Literal = string | number | boolean;
+
+export interface Member {
+	name: string;
+	doc?: string;
+	value: Literal;
+}
+
+export interface Variant {
+	name: string;
+	doc?: string;
+	tags: Literal[];
+	type: TypeRef;
+}
+
+export type Shape =
+	| { kind: "newtype"; of: string }
+	| { kind: "enum"; of: "string" | "integer"; members: Member[] }
+	| { kind: "union"; tag: string; variants: Variant[] }
+	| { kind: "struct"; fields: Field[]; additional?: TypeRef };
+
+export interface Declaration {
+	/** The Rust name, set once every use of the type is known. */
+	name: string;
+	doc?: string;
+	shape: Shape;
+}
+
+/** Where a type without a name of its own is used, which gives it one. */
+interface Place {
+	owner: string | Declared;
+	member: string;
+}
+
+interface Declared extends Declaration {
+	type: Type;
+	visibility: Visibility;
+	place: Place;
+}
+
+interface FlatVariant {
+	name?: string;
+	doc?: string;
+	type: Type;
+}
+
+const SCALARS: Record<string, string> = {
+	boolean: "bool",
+	bytes: "String",
+	duration: "String",
+	float: "f64",
+	float32: "f32",
+	float64: "f64",
+	int8: "i8",
+	int16: "i16",
+	int32: "i32",
+	int64: "i64",
+	integer: "i64",
+	numeric: "f64",
+	offsetDateTime: "String",
+	plainDate: "String",
+	plainTime: "String",
+	safeint: "i64",
+	string: "String",
+	uint8: "u8",
+	uint16: "u16",
+	uint32: "u32",
+	uint64: "u64",
+	url: "String",
+	utcDateTime: "String",
+};
+
+const JSON_VALUE: TypeRef = { kind: "builtin", name: "serde_json::Value" };
+const STRING: TypeRef = { kind: "builtin", name: "String" };
+
+/** Every type the HTTP operations of the program send or answer, by Rust name. */
+export function resolveTypes(program: Program): Declaration[] {
+	const resolver = new TypeResolver(program);
+	const [services] = getAllHttpServices(program);
+	for (const { operations } of services) {
+		for (const { operation, verb, parameters, responses } of operations) {
+			const visibility = resolveRequestVisibility(program, operation, verb);
+			const owner = operation.name;
+			for (const { param } of parameters.parameters) {
+				resolver.property(param, visibility, { owner, member: param.name });
+			}
+			resolver.body(parameters.body, visibility, { owner, member: "Body" });
+			for (const { body } of responses.flatMap((answer) => answer.responses)) {
+				resolver.body(body, Visibility.Read, { owner, member: "Response" });
+			}
+		}
+	}
+	return resolver.declarations();
+}
+
+/**
+ * Turns TypeSpec types into Rust types. A type gets one declaration for each
+ * visibility that changes its payload, and the names follow the OpenAPI emitter:
+ * `Label` to read, `LabelCreate` to create.
+ */
+export class TypeResolver {
+	readonly #program: Program;
+	readonly #metadata: MetadataInfo;
+	readonly #declared = new Map<Type, Map<Visibility, Declared>>();
+
+	constructor(program: Program) {
+		this.#program = program;
+		this.#metadata = createMetadataInfo(program, {
+			canonicalVisibility: Visibility.Read,
+		});
+	}
+
+	/** The type of a JSON body, or undefined when the body isn't JSON. */
+	body(
+		body: HttpPayloadBody | undefined,
+		visibility: Visibility,
+		place: Place,
+	): TypeRef | undefined {
+		if (body?.bodyKind !== "single") return undefined;
+		if (!body.contentTypes.some((type) => /[/+]json\b/.test(type))) {
+			return undefined;
+		}
+		// An explicit body holds its @path or @header properties too, like an item.
+		const annotated = body.isExplicit && body.containsMetadataAnnotations;
+		return this.reference(
+			body.type,
+			annotated ? visibility | Visibility.Item : visibility,
+			place,
+		);
+	}
+
+	property(
+		property: ModelProperty,
+		visibility: Visibility,
+		place: Place,
+	): TypeRef {
+		const encoded = getEncode(this.#program, property);
+		return this.reference(encoded?.type ?? property.type, visibility, place);
+	}
+
+	reference(type: Type, visibility: Visibility, place: Place): TypeRef {
+		switch (type.kind) {
+			case "Scalar":
+				return this.#scalar(type, place);
+			case "Enum":
+				return this.#enum(type, place);
+			case "EnumMember":
+				return this.#enum(type.enum, place);
+			case "String":
+			case "Number":
+				// The compiler shares one type between equal literals, and each place
+				// that holds one names its own.
+				return this.#literals([{ type }], { ...type }, place);
+			case "Boolean":
+				return { kind: "builtin", name: "bool" };
+			case "Intrinsic":
+				if (type.name === "unknown") return JSON_VALUE;
+				if (type.name === "null") return { kind: "builtin", name: "()" };
+				break;
+			case "Union":
+				return this.#union(type, visibility, place);
+			case "Model":
+				return this.#model(type, visibility, place);
+		}
+		return this.#unsupported(type);
+	}
+
+	declarations(): Declaration[] {
+		const all = [...this.#declared.values()].flatMap((forms) => [
+			...forms.values(),
+		]);
+		const taken = new Map<string, Type>();
+		for (const declared of all) {
+			declared.name = this.#name(declared);
+			if (taken.has(declared.name)) {
+				reportDiagnostic(this.#program, {
+					code: "duplicate-type-name",
+					format: { name: declared.name },
+					target: declared.type,
+				});
+			}
+			taken.set(declared.name, declared.type);
+		}
+		return all.sort((a, b) => (a.name < b.name ? -1 : 1));
+	}
+
+	#scalar(scalar: Scalar, place: Place): TypeRef {
+		const encoded = getEncode(this.#program, scalar);
+		if (encoded && encoded.type !== scalar) {
+			return this.reference(encoded.type, Visibility.Read, place);
+		}
+		const isStandard =
+			scalar.namespace && getNamespaceFullName(scalar.namespace) === "TypeSpec";
+		if (isStandard && scalar.name in SCALARS) {
+			return { kind: "builtin", name: SCALARS[scalar.name] };
+		}
+		if (!scalar.baseScalar) return this.#unsupported(scalar);
+		const base = this.#builtin(scalar.baseScalar, place);
+		if (!base) return this.#unsupported(scalar);
+		return this.#declare(scalar, Visibility.Read, place, () => ({
+			kind: "newtype",
+			of: base,
+		}));
+	}
+
+	#builtin(scalar: Scalar, place: Place): string | undefined {
+		const type = this.#scalar(scalar, place);
+		if (type.kind === "builtin") return type.name;
+		if (type.kind !== "declared") return undefined;
+		const { shape } = type.declaration;
+		return shape.kind === "newtype" ? shape.of : undefined;
+	}
+
+	#enum(type: Enum, place: Place): TypeRef {
+		return this.#literals([{ type }], type, place);
+	}
+
+	/** An open enum: the values the contract names, and room for any other one. */
+	#literals(variants: FlatVariant[], type: Type, place: Place): TypeRef {
+		const members = variants.flatMap((variant) => this.#members(variant));
+		const values = new Map(members.map((member) => [member.value, member]));
+		if (values.size === 0) return STRING;
+		const isText = members.every(({ value }) => typeof value === "string");
+		if (!isText && !members.every(({ value }) => Number.isInteger(value))) {
+			return this.#unsupported(type);
+		}
+		return this.#declare(type, Visibility.Read, place, () => ({
+			kind: "enum",
+			of: isText ? "string" : "integer",
+			members: [...values.values()],
+		}));
+	}
+
+	#members({ name, doc, type }: FlatVariant): Member[] {
+		switch (type.kind) {
+			case "Enum":
+				return [...type.members.values()].map((member) => ({
+					name: member.name,
+					doc: getDoc(this.#program, member),
+					value: member.value ?? member.name,
+				}));
+			case "EnumMember":
+				return [
+					{
+						name: name ?? type.name,
+						doc: doc ?? getDoc(this.#program, type),
+						value: type.value ?? type.name,
+					},
+				];
+			case "String":
+			case "Number":
+			case "Boolean":
+				return [{ name: name ?? String(type.value), doc, value: type.value }];
+			default:
+				return [];
+		}
+	}
+
+	#union(union: Union, visibility: Visibility, place: Place): TypeRef {
+		const all = this.#flatten(union);
+		const variants = all.filter(({ type }) => !isNullType(type));
+		const type = this.#variants(union, variants, visibility, place);
+		return variants.length < all.length ? { kind: "option", of: type } : type;
+	}
+
+	#flatten(union: Union): FlatVariant[] {
+		return [...union.variants.values()].flatMap((variant: UnionVariant) => {
+			if (variant.type.kind === "Union") return this.#flatten(variant.type);
+			return {
+				name: typeof variant.name === "string" ? variant.name : undefined,
+				doc: getDoc(this.#program, variant),
+				type: variant.type,
+			};
+		});
+	}
+
+	#variants(
+		union: Union,
+		variants: FlatVariant[],
+		visibility: Visibility,
+		place: Place,
+	): TypeRef {
+		const [first, ...others] = variants;
+		if (others.length === 0 && !union.name) {
+			return this.reference(first.type, visibility, place);
+		}
+		if (first.type.kind === "EnumMember") {
+			const owner = first.type.enum;
+			const isSubset = others.every(
+				({ type }) => type.kind === "EnumMember" && type.enum === owner,
+			);
+			if (isSubset && !union.name) return this.#enum(owner, place);
+		}
+		if (variants.every(({ type }) => this.#isLiteral(type))) {
+			return this.#literals(variants, union, place);
+		}
+		const envelope = getDiscriminatedUnion(this.#program, union)[0]?.options
+			.envelope;
+		if (envelope === "object") return this.#unsupported(union);
+		const tagged = this.#tag(variants, visibility);
+		if (tagged) {
+			return this.#declare(union, visibility, place, (declared, form) => ({
+				kind: "union",
+				tag: tagged.tag,
+				variants: variants.map(({ name, doc, type }, index) => ({
+					name: name ?? (type as Model).name,
+					doc,
+					tags: tagged.values[index],
+					type: this.reference(type, form, {
+						owner: declared,
+						member: name ?? String(index),
+					}),
+				})),
+			}));
+		}
+		reportDiagnostic(this.#program, {
+			code: "untagged-union",
+			format: { name: getTypeName(union) },
+			target: union,
+		});
+		return JSON_VALUE;
+	}
+
+	#isLiteral(type: Type): boolean {
+		if (type.kind === "Scalar") return this.#isString(type);
+		return ["Enum", "EnumMember", "String", "Number"].includes(type.kind);
+	}
+
+	#isString(scalar: Scalar): boolean {
+		return scalar.baseScalar
+			? this.#isString(scalar.baseScalar)
+			: scalar.name === "string";
+	}
+
+	/** The first property whose literal values differ between all the variants. */
+	#tag(
+		variants: FlatVariant[],
+		visibility: Visibility,
+	): { tag: string; values: Literal[][] } | undefined {
+		const models = variants.map(({ type }) =>
+			type.kind === "Model" && !isArrayModelType(type)
+				? this.#properties(type, visibility)
+				: [],
+		);
+		for (const { name } of models[0]) {
+			const values = models.map((properties) => {
+				const found = properties.find((property) => property.name === name);
+				return found && !this.#metadata.isOptional(found, visibility)
+					? this.#tagValues(found.type)
+					: [];
+			});
+			const flat = values.flat();
+			const isDistinct = new Set(flat).size === flat.length;
+			if (isDistinct && values.every((own) => own.length > 0)) {
+				const property = models[0].find((candidate) => candidate.name === name);
+				return { tag: this.#wireName(property as ModelProperty), values };
+			}
+		}
+		return undefined;
+	}
+
+	#tagValues(type: Type): Literal[] {
+		const variants = type.kind === "Union" ? this.#flatten(type) : [{ type }];
+		const members = variants.map((variant) => this.#members(variant));
+		return members.some((own) => own.length === 0)
+			? []
+			: members.flat().map(({ value }) => value);
+	}
+
+	#model(model: Model, visibility: Visibility, place: Place): TypeRef {
+		const type = this.#metadata.getEffectivePayloadType(model, visibility);
+		if (type !== model) return this.reference(type, visibility, place);
+		if (isArrayModelType(model)) {
+			const items = visibility | Visibility.Item;
+			return {
+				kind: "list",
+				of: this.reference(model.indexer.value, items, place),
+			};
+		}
+		if (model.name === "Record" && model.indexer) {
+			return {
+				kind: "map",
+				of: this.reference(model.indexer.value, visibility, place),
+			};
+		}
+		const discriminator = getDiscriminator(this.#program, model);
+		if (discriminator && model.derivedModels.length > 0) {
+			const [{ variants }] = getDiscriminatedUnionFromInheritance(
+				this.#program,
+				model,
+				discriminator,
+			);
+			return this.#declare(model, visibility, place, (declared, form) => ({
+				kind: "union",
+				tag: discriminator.propertyName,
+				variants: [...variants].map(([value, variant]) => ({
+					name: variant.name,
+					tags: [value],
+					type: this.reference(variant, form, {
+						owner: declared,
+						member: variant.name,
+					}),
+				})),
+			}));
+		}
+		return this.#declare(model, visibility, place, (declared, form) =>
+			this.#struct(model, form, declared),
+		);
+	}
+
+	#struct(model: Model, visibility: Visibility, owner: Declared): Shape {
+		// The contract names the base model as well, so it gets a type of its own.
+		if (model.baseModel?.name) {
+			this.reference(model.baseModel, visibility, { owner, member: "Base" });
+		}
+		const additional = this.#indexer(model);
+		return {
+			kind: "struct",
+			fields: this.#properties(model, visibility).map((property) => ({
+				name: this.#wireName(property),
+				doc: getDoc(this.#program, property),
+				type: this.property(property, visibility, {
+					owner,
+					member: property.name,
+				}),
+				optional: this.#metadata.isOptional(property, visibility),
+			})),
+			additional:
+				additional &&
+				this.reference(additional, visibility, { owner, member: "Additional" }),
+		};
+	}
+
+	#indexer(model: Model): Type | undefined {
+		if (model.indexer) return model.indexer.value;
+		return model.baseModel && this.#indexer(model.baseModel);
+	}
+
+	#properties(model: Model, visibility: Visibility): ModelProperty[] {
+		const own = [...model.properties.values()].filter(
+			(property) =>
+				!isNeverType(property.type) &&
+				this.#metadata.isPayloadProperty(property, visibility),
+		);
+		const inherited = model.baseModel
+			? this.#properties(model.baseModel, visibility)
+			: [];
+		return [
+			...inherited.filter(({ name }) => !model.properties.has(name)),
+			...own,
+		];
+	}
+
+	#wireName(property: ModelProperty): string {
+		return resolveEncodedName(this.#program, property, "application/json");
+	}
+
+	#declare(
+		type: Type,
+		visibility: Visibility,
+		place: Place,
+		shape: (declared: Declared, form: Visibility) => Shape,
+	): TypeRef {
+		const form = this.#metadata.isTransformed(type, visibility)
+			? visibility
+			: Visibility.Read;
+		const forms = this.#declared.get(type) ?? new Map<Visibility, Declared>();
+		this.#declared.set(type, forms);
+		const known = forms.get(form);
+		if (known) return { kind: "declared", declaration: known };
+
+		const declared: Declared = {
+			name: "",
+			doc: getDoc(this.#program, type),
+			shape: { kind: "struct", fields: [] },
+			type,
+			visibility: form,
+			place,
+		};
+		// Known before its shape is, because a type can refer to itself.
+		forms.set(form, declared);
+		declared.shape = shape(declared, form);
+		return { kind: "declared", declaration: declared };
+	}
+
+	#name({ type, visibility, place }: Declared): string {
+		const own = this.#ownName(type);
+		if (!own) {
+			const { owner, member } = place;
+			const prefix =
+				typeof owner === "string" ? toPascalCase(owner) : this.#name(owner);
+			return prefix + toPascalCase(member);
+		}
+		const isOnlyForm = this.#declared.get(type)?.size === 1;
+		const suffix = isOnlyForm
+			? ""
+			: getVisibilitySuffix(visibility, Visibility.Read);
+		return toTypeName(own + suffix);
+	}
+
+	#ownName(type: Type): string {
+		const friendly = getFriendlyName(this.#program, type);
+		if (friendly) return friendly;
+		const name = "name" in type ? String(type.name ?? "") : "";
+		const isInstance = name !== "" && "templateMapper" in type;
+		const args = isInstance ? (type.templateMapper?.args ?? []) : [];
+		return [
+			name,
+			...args.map((argument) => {
+				if (argument.entityKind === "Type") return this.#ownName(argument);
+				return "value" in argument ? String(argument.value) : "";
+			}),
+		].join(" ");
+	}
+
+	#unsupported(type: Type): TypeRef {
+		reportDiagnostic(this.#program, {
+			code: "unsupported-type",
+			format: { type: getTypeName(type) },
+			target: type,
+		});
+		return JSON_VALUE;
+	}
+}
