@@ -55,6 +55,11 @@ test("a type without a faithful Rust type is refused", async () => {
 		"float",
 		"true",
 		"9007199254740993",
+		"1.00000000000000001",
+		"Level",
+		"{ v: 1 } | { v: 2.00000000000000001 }",
+		"Settings",
+		"Labels",
 		"Kinds",
 		"Kinds | null",
 		"Base",
@@ -62,6 +67,9 @@ test("a type without a faithful Rust type is refused", async () => {
 		const { codes } = await resolve(`
 			@discriminated(#{ envelope: "none" }) union Kinds { a: { kind: "a" }, b: { kind: "b" } }
 			@discriminator("kind") model Base { kind: string; }
+			enum Level { low: 1.00000000000000001 }
+			model Settings { theme: string; ...Record<float64>; }
+			model Labels extends Record<string> {}
 			model Derived extends Base { kind: "derived"; }
 			op read(): { value: ${type}; };
 		`);

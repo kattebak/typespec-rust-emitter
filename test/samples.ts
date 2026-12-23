@@ -76,7 +76,7 @@ const SCALARS: Record<string, unknown[]> = {
 	boolean: [true, false],
 	integer: [1],
 	null: [null],
-	number: [0.5],
+	number: [0.9999999999999999],
 	string: ["x"],
 };
 

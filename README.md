@@ -35,10 +35,12 @@ use api::types::{Label, LabelColor};
 
 ```toml
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "float_roundtrip"] }
 ```
 
-Without `float_roundtrip`, `serde_json` can change the last digit of a number. `runtime.rs` has a test that fails when the feature is missing, so `cargo test` in your crate tells you.
+Both features keep numbers exact: `float_roundtrip` those the contract types, `arbitrary_precision` those it doesn't, such as in a `Record<unknown>`. `runtime.rs` has a test that fails when one is missing, so `cargo test` in your crate tells you.
+
+A feature counts for your whole program. With `arbitrary_precision`, serde can't read a decimal number through `#[serde(flatten)]`, `#[serde(untagged)]` or `#[serde(tag = "...")]`. It gives an error, not another number. The written types use none of the three.
 
 ## What becomes what
 
@@ -50,11 +52,10 @@ Without `float_roundtrip`, `serde_json` can change the last digit of a number. `
 | `enum Color`, `"red" \| "blue"`               | `enum Color { Red, Blue, Unknown(String) }`. An enum of whole numbers has `Unknown(i64)`              |
 | `kind: "cat"`                                 | An enum with one known value, named after the field: `CatKind::Cat`                                   |
 | A union of models that differ in one field    | `enum Animal { Cat(Box<Cat>), Dog(Box<Dog>), Unknown(serde_json::Value) }`                            |
-| `name?: string`                               | `Option<String>`                                                                                      |
+| `name?: string`                               | `Option<String>`, and `null` is an error                                                              |
 | `name: string \| null`                        | `Option<String>`, and JSON without the field is an error                                              |
 | `name?: string \| null`                       | `Option<Option<String>>`: `None` is absent, `Some(None)` is `null`                                    |
 | `Record<int32>`, `int32[]`                    | `BTreeMap<String, i32>`, `Vec<i32>`                                                                   |
-| `...Record<int32>` in a model                 | A field `additional_properties`                                                                       |
 | `utcDateTime`, `plainDate`, `duration`, `url` | `String`, as the server wrote it                                                                      |
 | `unknown`                                     | `serde_json::Value`                                                                                   |
 | An answer with headers or a text body         | `struct ReadFeedResponse200`, with a field for each header and a `body`                               |
@@ -74,8 +75,9 @@ A field the contract doesn't have is skipped. A known kind with a missing field 
 These are `unsupported-type`:
 
 - Numbers without a size: `decimal`, `numeric`, `integer` and `float`. Use `int32`, `int64` or `float64`.
-- `true` or `false` as a type, and a whole number too large for JavaScript to hold exactly.
+- `true` or `false` as a type, and a number JavaScript can't hold exactly.
 - `@discriminated` unions, and `@discriminator` on a model that others extend. A plain union of models works.
+- A model with fields of any name next to its own, such as `...Record<int32>`, or a model that is or extends a `Record`. A plain `Record<int32>` works.
 - A body that is neither JSON nor text, such as an image or a form.
 - A header of an answer that isn't a string.
 - Tuples.

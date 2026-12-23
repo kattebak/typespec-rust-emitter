@@ -76,13 +76,6 @@ model Owner {
   favourite?: Category;
 }
 
-model Labels is Record<string>;
-
-model Settings {
-  theme: string;
-  ...Record<int32>;
-}
-
 @doc("Has the name of a type that Rust brings along.")
 model Option {
   value: string;
@@ -113,8 +106,7 @@ model Pet {
   mood: "happy" | "sad" | string;
   onlyWarm: Color.Red;
   category?: Category;
-  labels: Labels;
-  settings: Settings;
+  labels: Record<string>;
   option: Option;
   rule: Rule;
   extra?: unknown;

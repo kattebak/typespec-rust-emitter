@@ -1,6 +1,6 @@
 use serde::{Deserialize, Deserializer};
 
-/// Tells a field that is `null` from a field that is absent.
+/// Reads a field that is there, so that only an absent field is `None`.
 pub fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -195,11 +195,15 @@ macro_rules! tagged_union {
 }
 
 #[test]
-fn serde_json_reads_a_float_exactly() {
+fn serde_json_keeps_every_digit() {
     let float: f64 = serde_json::from_str("0.9999999999999999").unwrap();
-    assert!(
-        float < 1.0,
-        "enable the float_roundtrip feature of serde_json"
+    assert!(float < 1.0, "enable float_roundtrip of serde_json");
+    let digits = "18446744073709551617";
+    let value: serde_json::Value = serde_json::from_str(digits).unwrap();
+    assert_eq!(
+        value.to_string(),
+        digits,
+        "enable arbitrary_precision of serde_json"
     );
 }
 

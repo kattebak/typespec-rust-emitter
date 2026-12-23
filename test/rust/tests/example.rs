@@ -1,6 +1,6 @@
 use samples::example::types::{
-    Animal, Cat, CatKind, Category, Color, Labels, OptionValue, PetCreate, PetCreateOnlyWarm,
-    PetNested, PetNestedLevel, Priority, Rule, RuleV0, RuleV0Version, Settings, Size,
+    Animal, Cat, CatKind, Category, Color, OptionValue, PetCreate, PetCreateOnlyWarm, PetNested,
+    PetNestedLevel, Priority, Rule, RuleV0, RuleV0Version, Size,
 };
 use serde_json::json;
 
@@ -23,13 +23,7 @@ fn a_type_built_in_rust_writes_the_json_of_the_contract() {
         mood: "calm".to_owned().into(),
         only_warm: PetCreateOnlyWarm::Red,
         category: None,
-        labels: Labels {
-            additional_properties: [("a".to_owned(), "b".to_owned())].into(),
-        },
-        settings: Settings {
-            theme: "dark".to_owned(),
-            additional_properties: [("volume".to_owned(), 3)].into(),
-        },
+        labels: [("a".to_owned(), "b".to_owned())].into(),
         option: OptionValue {
             value: "x".to_owned(),
         },
@@ -61,7 +55,6 @@ fn a_type_built_in_rust_writes_the_json_of_the_contract() {
             "mood": "calm",
             "onlyWarm": "red",
             "labels": { "a": "b" },
-            "settings": { "theme": "dark", "volume": 3 },
             "option": { "value": "x" },
             "rule": { "version": 0 },
             "extra": null,

@@ -12,6 +12,7 @@ import {
 	isNullType,
 	type Model,
 	type ModelProperty,
+	Numeric,
 	type Program,
 	resolveEncodedName,
 	type Scalar,
@@ -66,7 +67,7 @@ export type Shape =
 	| { kind: "newtype"; of: string }
 	| { kind: "enum"; of: "string" | "integer"; members: Member[] }
 	| { kind: "union"; tag: string; variants: Variant[] }
-	| { kind: "struct"; fields: Field[]; additional?: TypeRef };
+	| { kind: "struct"; fields: Field[] };
 
 export interface Declaration {
 	/** The Rust name, set once every use of the type is known. */
@@ -121,6 +122,11 @@ const STRING: TypeRef = { kind: "builtin", name: "String" };
 
 function isJson({ contentTypes }: HttpPayloadBody): boolean {
 	return contentTypes.every((type) => /[/+]json\b/.test(type));
+}
+
+/** The number the contract writes, or NaN when JavaScript can't hold it. */
+function exactNumber(number: Numeric): number {
+	return number.asNumber() ?? Number.NaN;
 }
 
 /** Every type the HTTP operations of the program send or answer, by Rust name. */
@@ -338,8 +344,11 @@ export class TypeResolver {
 					},
 				];
 			case "String":
-			case "Number":
-				return [{ name: name ?? String(type.value), doc, value: type.value }];
+				return [{ name: name ?? type.value, doc, value: type.value }];
+			case "Number": {
+				const value = exactNumber(type.numericValue);
+				return [{ name: name ?? String(value), doc, value }];
+			}
 			default:
 				return [];
 		}
@@ -478,6 +487,13 @@ export class TypeResolver {
 				of: this.reference(model.indexer.value, visibility, place),
 			};
 		}
+		// serde would buffer these fields, and then it can't read a decimal number.
+		if (this.#hasIndexer(model)) {
+			return this.#unsupported(
+				model,
+				`${getTypeName(model)}, which has fields of any name,`,
+			);
+		}
 		if (
 			getDiscriminator(this.#program, model) &&
 			model.derivedModels.length > 0
@@ -494,7 +510,6 @@ export class TypeResolver {
 		if (model.baseModel?.name) {
 			this.reference(model.baseModel, visibility, { owner, member: "Base" });
 		}
-		const additional = this.#indexer(model);
 		return {
 			kind: "struct",
 			fields: this.#properties(model, visibility).map((property) => ({
@@ -506,15 +521,11 @@ export class TypeResolver {
 				}),
 				optional: this.#metadata.isOptional(property, visibility),
 			})),
-			additional:
-				additional &&
-				this.reference(additional, visibility, { owner, member: "Additional" }),
 		};
 	}
 
-	#indexer(model: Model): Type | undefined {
-		if (model.indexer) return model.indexer.value;
-		return model.baseModel && this.#indexer(model.baseModel);
+	#hasIndexer({ indexer, baseModel }: Model): boolean {
+		return Boolean(indexer || (baseModel && this.#hasIndexer(baseModel)));
 	}
 
 	#properties(model: Model, visibility: Visibility): ModelProperty[] {
@@ -534,7 +545,11 @@ export class TypeResolver {
 
 	#wireValue(member: EnumMember): Literal {
 		const name = this.#wireName(member);
-		return name === member.name ? (member.value ?? name) : name;
+		if (name !== member.name) return name;
+		const literal = member.node?.value;
+		return literal && "valueAsString" in literal
+			? exactNumber(Numeric(literal.valueAsString))
+			: (member.value ?? name);
 	}
 
 	#wireName(property: ModelProperty | EnumMember): string {

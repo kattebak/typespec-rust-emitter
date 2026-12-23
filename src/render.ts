@@ -81,18 +81,12 @@ function fieldNames(fields: Field[]): string[] {
 
 function renderFields(
 	owner: Declaration,
-	{ fields, additional }: Extract<Shape, { kind: "struct" }>,
+	{ fields }: Extract<Shape, { kind: "struct" }>,
 ): string {
 	const names = fieldNames(fields);
 	const lines = fields.map((field, index) =>
 		renderField(owner, field, names[index]),
 	);
-	if (additional) {
-		const name = claimName("additional_properties", new Set(names), "_value");
-		lines.push(
-			`    #[serde(flatten)]\n    pub ${name}: ${renderType({ kind: "map", of: additional })},\n`,
-		);
-	}
 	return lines.length === 0 ? "" : `\n${lines.join("")}`;
 }
 
@@ -105,13 +99,15 @@ function renderField(
 	if (field.replace("r#", "") !== name) {
 		attributes.push(`rename = ${renderLiteral(name)}`);
 	}
+	// Without `deserialize_with`, serde reads `null` as an absent field and an absent
+	// field as `null`.
 	if (optional) {
-		attributes.push("default", 'skip_serializing_if = "Option::is_none"');
-		if (canBeNull(type)) {
-			attributes.push('deserialize_with = "super::runtime::present"');
-		}
+		attributes.push(
+			"default",
+			'skip_serializing_if = "Option::is_none"',
+			'deserialize_with = "super::runtime::present"',
+		);
 	} else if (type.kind === "option") {
-		// Without this, serde reads an absent field as `null`.
 		attributes.push('deserialize_with = "Deserialize::deserialize"');
 	}
 	const rust = renderType(type, owner);
@@ -123,14 +119,6 @@ function renderAttribute(parts: string[]): string {
 	const line = parts.join(", ");
 	if (line.length <= ATTRIBUTE_WIDTH) return `    #[serde(${line})]\n`;
 	return `    #[serde(\n${parts.map((part) => `        ${part}`).join(",\n")}\n    )]\n`;
-}
-
-/** Whether `null` is a value of the type, and so differs from an absent field. */
-function canBeNull(type: TypeRef): boolean {
-	return (
-		type.kind === "option" ||
-		(type.kind === "builtin" && ["()", "serde_json::Value"].includes(type.name))
-	);
 }
 
 /** Writes a type, and boxes it where `owner` would otherwise hold itself. */
