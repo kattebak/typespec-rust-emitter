@@ -341,7 +341,8 @@ export class TypeResolver {
 			);
 			if (isSubset && !union.name) return this.#enum(owner, place);
 		}
-		if (variants.every(({ type }) => this.#isLiteral(type))) {
+		const isText = variants.every(({ type }) => this.#isText(type));
+		if (isText || variants.every(({ type }) => this.#isInteger(type))) {
 			return this.#literals(variants, union, place);
 		}
 		const envelope = getDiscriminatedUnion(this.#program, union)[0]?.options
@@ -371,9 +372,21 @@ export class TypeResolver {
 		return JSON_VALUE;
 	}
 
-	#isLiteral(type: Type): boolean {
+	#isText(type: Type): boolean {
 		if (type.kind === "Scalar") return this.#isString(type);
-		return ["Enum", "EnumMember", "String", "Number"].includes(type.kind);
+		const members = this.#members({ type });
+		return (
+			members.length > 0 &&
+			members.every(({ value }) => typeof value === "string")
+		);
+	}
+
+	#isInteger(type: Type): boolean {
+		const members = this.#members({ type });
+		return (
+			members.length > 0 &&
+			members.every(({ value }) => Number.isInteger(value))
+		);
 	}
 
 	#isString(scalar: Scalar): boolean {

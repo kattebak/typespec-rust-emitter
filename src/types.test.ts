@@ -53,6 +53,8 @@ test("a type without a faithful Rust type is refused", async () => {
 });
 
 test("a union without a telling field becomes JSON with a warning", async () => {
-	const { codes } = await resolve(`op read(): { either: string | int32[]; };`);
-	assert.deepEqual(codes, ["@kattebak/typespec-rust-emitter/untagged-union"]);
+	for (const union of ["string | int32[]", "string | 5"]) {
+		const { codes } = await resolve(`op read(): { either: ${union}; };`);
+		assert.deepEqual(codes, ["@kattebak/typespec-rust-emitter/untagged-union"]);
+	}
 });
