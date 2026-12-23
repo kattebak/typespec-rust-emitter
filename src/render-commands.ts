@@ -1,4 +1,6 @@
 import type { Argument, Command, Kind, Range } from "./commands.js";
+import { joinLines } from "./help.js";
+import { toHead } from "./names.js";
 import { renderLiteral } from "./render.js";
 import { renderTimes, renderTimesModule } from "./render-times.js";
 
@@ -33,7 +35,7 @@ function renderCommand(command: Command): string {
 		"Command",
 		{
 			name: renderList(command.name.split(" ")),
-			help: renderLiteral(command.doc),
+			help: renderHelp(command.doc),
 			call: `&<${operation} as http::Operation>::CALL`,
 			check: `http::check::<${operation}>`,
 			read: `http::read_any::<${operation}>`,
@@ -46,6 +48,7 @@ function renderCommand(command: Command): string {
 			is_list: String(command.items !== undefined),
 			items: renderOption(command.items?.field),
 			columns: renderList(command.columns),
+			heads: renderList(command.columns.map(toHead)),
 			failures: `&[${command.failures
 				.map(
 					({ range, name, isBody }) =>
@@ -66,7 +69,7 @@ function renderArgument(argument: Argument): string {
 			name: renderLiteral(argument.name),
 			field: renderOption(argument.field),
 			place: `Place::${argument.place}`,
-			help: renderLiteral(argument.doc ?? ""),
+			help: renderHelp(argument.doc),
 			kind: renderKind(argument.kind),
 			is_required: String(isRequired),
 			items: items
@@ -74,6 +77,9 @@ function renderArgument(argument: Argument): string {
 				: "None",
 			fallback: renderOption(argument.fallback),
 			cleared_by: renderOption(argument.clearedBy),
+			emptied_by: argument.emptiedBy
+				? `Some((${renderLiteral(argument.emptiedBy.name)}, ${renderLiteral(argument.emptiedBy.doc)}))`
+				: "None",
 			harmless: harmless
 				? `Some((${renderList(harmless.values)}, ${harmless.isWhenAbsent}))`
 				: "None",
@@ -93,7 +99,7 @@ function renderKind(kind: Kind): string {
 		case "Choice": {
 			const choices = kind.members.map(
 				({ value, doc }) =>
-					`                    Choice(${renderLiteral(value)}, ${renderLiteral(doc ?? "")}),\n`,
+					`                    Choice(${renderLiteral(value)}, ${renderHelp(doc)}),\n`,
 			);
 			return `Kind::Choice(&[\n${choices.join("")}                ])`;
 		}
@@ -110,6 +116,10 @@ function renderRange(
 ): string {
 	const low = min === undefined ? lowest : `${min}${suffix}`;
 	return `${low}, ${max === undefined ? highest : `${max}${suffix}`}`;
+}
+
+function renderHelp(doc = ""): string {
+	return renderLiteral(joinLines(doc));
 }
 
 function renderOption(value: string | undefined): string {

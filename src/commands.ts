@@ -63,6 +63,8 @@ export interface Argument {
 	fallback?: string;
 	/** The argument that sends `null`. */
 	clearedBy?: string;
+	/** The argument that sends a list without values. */
+	emptiedBy?: { name: string; doc: string };
 	/** The values, as JSON, with which the operation erases or sends nothing. */
 	harmless?: { values: string[]; isWhenAbsent: boolean };
 	/** The property of the contract. */
@@ -183,20 +185,47 @@ function resolveCommand(
 			},
 		];
 	});
+	const all = [
+		...parameters,
+		...bodyArguments(program, body?.type, taken, http.verb === "patch"),
+	];
 	return {
 		name,
 		doc: about.filter(Boolean).join("\n\n"),
 		operation,
 		permissions: resolvePermissions(program, target, permissionExtension),
-		arguments: [
-			...parameters,
-			...bodyArguments(program, body?.type, taken, http.verb === "patch"),
-		],
+		// Last, so that no argument of the contract gets another name.
+		arguments: all.map((argument) => ({
+			...argument,
+			emptiedBy: resolveEmptiedBy(argument, taken, http.verb === "patch"),
+		})),
 		page,
 		items,
 		columns,
 		failures: resolveFailures(program, answers),
 	};
+}
+
+/** An address or a header can't tell a list without values from no list. */
+function resolveEmptiedBy(
+	{ name, place, items, isRequired }: Argument,
+	taken: Set<string>,
+	isPatch: boolean,
+): Argument["emptiedBy"] {
+	if (place !== "Body" || !items || !canBeEmpty(items)) return undefined;
+	const doc = isRequired
+		? "Send an empty list"
+		: `Send an empty list. Without this and --${name}, ${withoutList(isPatch)}`;
+	return { name: claimName(`empty-${name}`, taken, "-value"), doc };
+}
+
+function canBeEmpty({ min }: Range): boolean {
+	return min === undefined || min.asNumber() === 0;
+}
+
+/** In a patch, a field that isn't there keeps the value it has. */
+function withoutList(isPatch: boolean): string {
+	return isPatch ? "the server keeps what it has" : "no list is sent";
 }
 
 /** A list, or one text with spaces between them like the `scope` of OAuth. */
@@ -287,22 +316,29 @@ function resolveArgument(
 		type.kind === "list" && !isList ? { kind: "Json" } : itemKind;
 	const plain = toKebabCase(source?.name ?? field.name);
 	const name = kind.kind === "Secret" ? `${plain}-file` : plain;
-	const fallback =
-		source && !field.optional && !isList
-			? resolveFallback(program, source, kind)
-			: undefined;
-	return {
-		name: claimName(name, taken, "-value"),
-		place: "Body",
-		doc: field.doc ?? docOf(item),
-		kind,
-		isRequired: !field.optional && fallback === undefined,
-		items: isList
+	const items =
+		type.kind === "list"
 			? {
 					min: limit(program, getMinItemsAsNumeric, source),
 					max: limit(program, getMaxItemsAsNumeric, source),
 				}
-			: undefined,
+			: undefined;
+	// In a patch the default would replace the value that the server has.
+	const fallback =
+		source && !field.optional && !isList && !isPatch
+			? resolveFallback(program, source, kind)
+			: undefined;
+	const note =
+		!isList && items && canBeEmpty(items) && field.optional
+			? `[] sends an empty list. Without this, ${withoutList(isPatch)}.`
+			: undefined;
+	return {
+		name: claimName(name, taken, "-value"),
+		place: "Body",
+		doc: [field.doc ?? docOf(item), note].filter(Boolean).join("\n\n"),
+		kind,
+		isRequired: !field.optional && fallback === undefined,
+		items: isList ? items : undefined,
 		fallback,
 		// A JSON value can be `null` itself.
 		clearedBy:

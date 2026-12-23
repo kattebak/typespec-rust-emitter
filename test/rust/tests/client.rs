@@ -120,7 +120,7 @@ async fn a_refusal_has_the_type_of_its_status() {
 }
 
 #[tokio::test]
-async fn an_answer_the_types_refuse_names_the_operation_and_the_correlation_id() {
+async fn an_answer_the_types_refuse_names_the_command_and_the_correlation_id() {
     let list = ListLabels {
         account_id: id("a"),
         continuation_token: None,
@@ -135,7 +135,7 @@ async fn an_answer_the_types_refuse_names_the_operation_and_the_correlation_id()
         error.to_string(),
         "The server answered with status 200, but the answer can't be read: \
          missing field `accountConfigId` at line 1 column 25\n\
-         (operation LabelOperations_listLabels, correlation id c-42)"
+         (\"labels list\", correlation id c-42)"
     );
 
     let server = Server::new(&[("401 Unauthorized\r\nx-correlation-id: c-43", "<html>")]);
@@ -147,7 +147,7 @@ async fn an_answer_the_types_refuse_names_the_operation_and_the_correlation_id()
     assert!(
         error
             .to_string()
-            .ends_with("(operation LabelOperations_listLabels, correlation id c-43)")
+            .ends_with("(\"labels list\", correlation id c-43)")
     );
 }
 
@@ -167,7 +167,7 @@ async fn an_answer_of_the_right_type_from_something_else_is_unreadable() {
         error.to_string(),
         "The server answered with status 200, but the answer can't be read: \
          its content type is text/html\n\
-         (operation LabelOperations_listLabels, correlation id none)"
+         (\"labels list\", correlation id none)"
     );
 }
 
@@ -191,7 +191,7 @@ async fn an_operation_without_an_answer_answers_nothing() {
     assert_eq!(
         error.to_string(),
         "The server answered with status 202, which the contract doesn't have\n\
-         (operation LabelDetailOperations_deleteLabel, correlation id c-44)\n\
+         (\"labels delete\", correlation id c-44)\n\
          The server may have done it. Look before you try again."
     );
 }
@@ -290,7 +290,7 @@ async fn a_change_is_never_sent_twice() {
         (BUSY, "Too busy (busy)"),
         (
             ("503 Service Unavailable\r\nretry-after: 0", ""),
-            "The server answered with status 503\n(operation Pets_tag, correlation id none)",
+            "The server answered with status 503\n(\"pets tag\", correlation id none)",
         ),
     ] {
         let server = Server::new(&[answer]);
@@ -305,19 +305,28 @@ async fn a_change_is_never_sent_twice() {
 }
 
 #[tokio::test]
-async fn a_server_that_lacks_the_operation_is_older() {
-    let server = Server::new(&[(
-        "404 Not Found",
-        r#"{"code":"not_found","message":"Not found"}"#,
-    )]);
-    let error = Client::new(&server.address, None)
-        .send(&GetConfig {})
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "The server doesn't know ConfigOperations_getConfig. It is older than this program."
-    );
+async fn a_404_that_the_contract_lacks_may_come_from_an_older_server() {
+    let refusal = r#"{"code":"not_found","message":"No settings yet"}"#;
+    for (answer, first) in [
+        (("404 Not Found", refusal), "No settings yet (not_found)"),
+        (
+            ("404 Not Found\r\ncontent-type: text/html", "<html>"),
+            "The server answered with status 404",
+        ),
+    ] {
+        let server = Server::new(&[answer]);
+        let error = Client::new(&server.address, None)
+            .send(&GetConfig {})
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{first}\nThe contract has no 404 for \"config get\". \
+                 The server may be older than this program."
+            )
+        );
+    }
 }
 
 #[tokio::test]
@@ -342,7 +351,9 @@ async fn a_lost_answer_to_a_change_says_that_it_may_be_done() {
     );
     let error = client.send(&delete).await.unwrap_err();
     assert!(
-        error.to_string().starts_with("Can't reach the server"),
+        error
+            .to_string()
+            .starts_with("Can't reach the server for \"labels delete\""),
         "{error}"
     );
 }

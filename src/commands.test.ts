@@ -398,6 +398,73 @@ test("a mark that no command uses in its own place is refused", async () => {
 	}
 });
 
+test("only a list that can be empty and is told apart from no list can be emptied", async () => {
+	const { commands, codes } = await resolve(`
+		model Draft {
+			to?: string[];
+			emptyTo?: string;
+			cc: string[];
+			@minItems(0) bcc?: string[] | null;
+			@minItems(1) ids?: string[];
+			/** Who comes. */ guests?: { name: string }[];
+		}
+		/** x */ @patch(#{ implicitOptionality: true }) op update(@query tags?: string[], @body draft: Draft): void;
+		/** x */ @route("/new") @post op create(@body draft: Draft): void;
+		/** x */ @route("/all") @post op replace(@body names: string[]): void;
+	`);
+	assert.deepEqual(codes, []);
+	const found = commands.map((command) =>
+		command.arguments.flatMap(({ emptiedBy }) =>
+			emptiedBy ? [[emptiedBy.name, emptiedBy.doc]] : [],
+		),
+	);
+	const [create, update, all] = ["create", "update", "replace"].map(
+		(id) => found[commands.findIndex(({ operation }) => operation.id === id)],
+	);
+	const patched = (name: string) =>
+		`Send an empty list. Without this and --${name}, the server keeps what it has`;
+	const created = (name: string) =>
+		`Send an empty list. Without this and --${name}, no list is sent`;
+	// The argument that the contract has keeps its name.
+	assert.deepEqual(update, [
+		["empty-to-value", patched("to")],
+		["empty-cc", patched("cc")],
+		["empty-bcc", patched("bcc")],
+	]);
+	assert.deepEqual(create, [
+		["empty-to-value", created("to")],
+		["empty-cc", "Send an empty list"],
+		["empty-bcc", created("bcc")],
+	]);
+	assert.deepEqual(all, [["empty-body", "Send an empty list"]]);
+	const guests = commands
+		.find(({ operation }) => operation.id === "update")
+		?.arguments.find(({ name }) => name === "guests");
+	assert.equal(
+		guests?.doc,
+		"Who comes.\n\n[] sends an empty list. Without this, the server keeps what it has.",
+	);
+});
+
+test("a patch never sends a default that nobody asked for", async () => {
+	const { commands, codes } = await resolve(`
+		model Party { title: string = "x"; guests: { name: string }[] = #[]; }
+		/** x */ @patch(#{ implicitOptionality: false }) op update(@body party: Party): void;
+		/** x */ @route("/new") @post op create(@body party: Party): void;
+	`);
+	assert.deepEqual(codes, []);
+	assert.deepEqual(
+		commands.map(({ operation, arguments: all }) => [
+			operation.id,
+			...all.map(({ fallback, isRequired }) => [fallback, isRequired]),
+		]),
+		[
+			["create", ["x", false], ["[]", false]],
+			["update", [undefined, true], [undefined, true]],
+		],
+	);
+});
+
 test("a number keeps every digit", async () => {
 	const { commands, codes } = await resolve(`
 		model Input {

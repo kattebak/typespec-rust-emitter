@@ -1,3 +1,4 @@
+import { joinLines } from "./help.js";
 import { claimName, toFieldName, toPascalCase } from "./names.js";
 import type { Declaration, Field, Literal, Shape, TypeRef } from "./types.js";
 
@@ -156,13 +157,46 @@ function holds(
 	});
 }
 
+/** The most bytes a value takes where it is, on a computer of 64 bits. */
+export function sizeOf(type: TypeRef, owners: Declaration[] = []): number {
+	switch (type.kind) {
+		case "builtin":
+			if (type.name === "serde_json::Value") return 72;
+			return type.name === "String" ? 24 : 8;
+		case "option":
+			return 8 + sizeOf(type.of, owners);
+		case "list":
+		case "map":
+			return 24;
+		case "declared": {
+			const { declaration } = type;
+			const { shape } = declaration;
+			// `renderType` boxes what holds itself.
+			if (owners.includes(declaration)) return 8;
+			if (shape.kind === "newtype") {
+				return sizeOf({ kind: "builtin", name: shape.of });
+			}
+			if (shape.kind === "enum") return 24;
+			// Its variants are in a box, and an unknown one is JSON.
+			if (shape.kind === "union") return 80;
+			return shape.fields
+				.map(({ type, optional }) =>
+					sizeOf(optional ? { kind: "option", of: type } : type, [
+						...owners,
+						declaration,
+					]),
+				)
+				.reduce((total, size) => total + size, 0);
+		}
+	}
+}
+
 function renderDoc(doc: string | undefined, depth: number): string {
 	if (!doc) return "";
 	const indent = "    ".repeat(depth);
-	return doc
-		.trim()
-		.split(/\r?\n/)
-		.map((line) => `${`${indent}/// ${line.trim()}`.trimEnd()}\n`)
+	return joinLines(doc)
+		.split("\n")
+		.map((line) => `${`${indent}/// ${line}`.trimEnd()}\n`)
 		.join("");
 }
 

@@ -1,19 +1,34 @@
+import type { Command } from "./commands.js";
 import type { Answer, Operation } from "./operations.js";
-import { renderDeclaration, renderLiteral, renderType } from "./render.js";
+import {
+	renderDeclaration,
+	renderLiteral,
+	renderType,
+	sizeOf,
+} from "./render.js";
 import type { Declaration, TypeRef } from "./types.js";
 
+/** The most bytes a variant can take before Clippy wants it in a box. */
+const LARGEST_VARIANT = 200;
+
 /** Writes a struct for each operation, which is what a client sends. */
-export function renderClient(operations: Operation[]): string {
+export function renderClient(
+	operations: Operation[],
+	commands: Command[],
+): string {
+	const names = new Map(commands.map((own) => [own.operation, own.name]));
 	const imports = [
 		"use super::{http, types};",
 		"use serde::{Deserialize, Serialize};",
 		"use std::collections::BTreeMap;",
 	];
-	const body = operations.map(renderOperation).join("\n");
+	const body = operations
+		.map((own) => renderOperation(own, names.get(own) ?? own.id))
+		.join("\n");
 	return `${imports.join("\n")}\n\n${body}`;
 }
 
-function renderOperation(operation: Operation): string {
+function renderOperation(operation: Operation, name: string): string {
 	const { id, http, request, parameters, body } = operation;
 	const answers = operation.answers.filter(({ isRefusal }) => !isRefusal);
 	const refusals = operation.answers.filter(({ isRefusal }) => isRefusal);
@@ -27,6 +42,7 @@ ${isOne ? "" : `${renderAnswers(answerName, answers)}\n`}${renderAnswers(refusal
 impl http::Operation for ${request.name} {
     const CALL: http::Call = http::Call {
         operation: ${renderLiteral(id)},
+        name: ${renderLiteral(name)},
         method: ${renderLiteral(http.verb.toUpperCase())},
         path: ${renderLiteral(http.path)},
         parameters: &[${parameters
@@ -62,7 +78,7 @@ function renderForm({ range, contentTypes }: Answer): string {
 /** An enum with a variant for each status. */
 function renderAnswers(name: string, answers: Answer[]): string {
 	const variants = answers.map(({ name, type }) =>
-		type ? `    ${name}(${renderType(qualify(type))}),\n` : `    ${name},\n`,
+		type ? `    ${name}(${renderVariant(type)}),\n` : `    ${name},\n`,
 	);
 	return `#[derive(Debug, Clone, PartialEq)]
 pub enum ${name} {
@@ -70,6 +86,11 @@ ${variants.join("")}    /// The text of an answer the contract doesn't have.
     Unknown(String),
 }
 `;
+}
+
+function renderVariant(type: TypeRef): string {
+	const rust = renderType(qualify(type));
+	return sizeOf(type) > LARGEST_VARIANT ? `Box<${rust}>` : rust;
 }
 
 function renderMatch(name: string, answers: Answer[]): string {

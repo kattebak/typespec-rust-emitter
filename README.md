@@ -7,7 +7,7 @@ A TypeSpec emitter that writes a Rust client and a command line for an HTTP serv
 The package is a file on a [GitHub release](https://github.com/kattebak/typespec-rust-emitter/releases), and npm installs it by its address:
 
 ```sh
-npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.2.0/kattebak-typespec-rust-emitter-0.2.0.tgz
+npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.3.0/kattebak-typespec-rust-emitter-0.3.0.tgz
 ```
 
 ```yaml
@@ -70,13 +70,15 @@ async fn main() -> ExitCode {
 
 **Arguments.** What is in the path comes first, by position. Everything else has a name, also each field of the body.
 
-- A list takes more values: `--ids a b`.
-- A structure takes JSON.
+- A list takes more values: `--ids a b`. In a body, `--empty-ids` sends a list without values. The help says what happens without either one: in a `PATCH` the server keeps what it has, and otherwise no list is sent. A list with a `@minItems` above 0 has no such argument.
+- A structure takes JSON, and so does a list of them, where `[]` is the empty one.
 - A field that can be `null` also has `--no-<name>`.
 - A `@secret` takes a file, `--password-file`, so that it stays out of the list of processes. `-` is standard input.
 - `--input` takes the whole body from a JSON file, and other arguments replace its fields. The same limits hold for both.
 
-**Output.** An answer prints as `name: value` lines, and a list with `@commandColumns` as a table. A list with a `@continuationToken` prints every page, as it comes in, when the operation only reads. Any other operation is sent once, and takes the token as an argument. Control characters show as their code, such as `\u{1b}`.
+**Help.** The text is the `@doc` of the contract. The lines of one paragraph are joined, and paragraphs, lists and code stay as they are.
+
+**Output.** An answer prints as `name: value` lines, and a list with `@commandColumns` as a table, with `ACCOUNT ID` above `accountId`. A list with a `@continuationToken` prints every page, as it comes in, when the operation only reads. Any other operation is sent once, and takes the token as an argument. Control characters show as their code, such as `\u{1b}`.
 
 **Times.** Where the contract has a time as a number, a person sees a date in UTC, such as `2026-12-23T09:17:52Z`. `@encode("unixTimestamp", int64)` says that a number is one, and so does `@unixTime`. The details of a refusal have dates too. `--json` keeps the number.
 
@@ -142,12 +144,14 @@ match client.send(&DeleteMessages { body }).await {
 }
 ```
 
-| `Error`      | When                                                                                                                                                 |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Invalid`    | The values can't make a request. Nothing was sent.                                                                                                   |
-| `Lost`       | The server can't be reached, or its answer never came. The text warns when the server may have made the change.                                      |
-| `Refused`    | The server said no, or gave a status the contract doesn't have. `refusal` has a variant for each status in the contract.                             |
-| `Unreadable` | The answer isn't what the contract declares. The text names the operation and the `x-correlation-id` of the answer, so that the server can be fixed. |
+| `Error`      | When                                                                                                                             |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `Invalid`    | The values can't make a request. Nothing was sent.                                                                               |
+| `Lost`       | The server can't be reached, or its answer never came. The text warns when the server may have made the change.                  |
+| `Refused`    | The server said no, or gave a status the contract doesn't have. `refusal` has a variant for each status in the contract.         |
+| `Unreadable` | The answer isn't what the contract declares. The text has the `x-correlation-id` of the answer, so that the server can be fixed. |
+
+The text of an error calls an operation by its command, such as `labels list`, or by its operation id when it isn't a command. `reply.call.operation` always has the id.
 
 An answer counts only when its status, its content type and whether it has a body are what the contract declares, and its type can read it. A charset counts when the contract declares one. An empty text is no body. `http::read` holds every answer to this, for the client and for the commands, with and without `--json`.
 
@@ -155,7 +159,7 @@ Only an operation that reads is ever sent again: a `GET` or a `HEAD`, or one wit
 
 A change is sent once. A 429 doesn't prove that the server did nothing, and neither does a 500, so the text of both warns that the change may have been made.
 
-A 404 from an operation that has none in the contract means that the server is older than the program, and the text says so. Where the contract does have a 404, the two look the same, and the server's own sentence is shown.
+A 404, a 405 or a 501 that the contract doesn't have can come from a server that is older than the program. It can also be about a record that isn't there yet, or come from a wrong address or a proxy. So the text has the server's own sentence first, and then says that the server may be older.
 
 ## Types
 
@@ -166,6 +170,7 @@ A 404 from an operation that has none in the contract means that the server is o
 | `scalar LabelId extends string`               | `struct LabelId(pub String)`, and the same for numbers                                                |
 | `enum Color`, `"red" \| "blue"`               | `enum Color { Red, Blue, Unknown(String) }`. An enum of whole numbers has `Unknown(i64)`              |
 | `kind: "cat"`                                 | An enum with one known value, named after the field: `CatKind::Cat`                                   |
+| More than one answer, or refusal              | An enum with a variant for each status, and a `Box` around a type of more than 200 bytes              |
 | A union of models that differ in one field    | `enum Animal { Cat(Box<Cat>), Dog(Box<Dog>), Unknown(serde_json::Value) }`                            |
 | `name?: string`                               | `Option<String>`, and `null` is an error                                                              |
 | `name: string \| null`                        | `Option<String>`, and JSON without the field is an error                                              |
@@ -209,6 +214,19 @@ These are `unsupported-type`:
 - Tuples.
 - A cookie, a parameter that is a structure, and a path parameter that is optional, a list or keeps its slashes.
 - Two answers with one status and different types, an answer that can lack its body, and a body in the answer to a `HEAD`.
+
+## From 0.2.0 to 0.3.0
+
+Most programs compile without a change. These are the exceptions:
+
+- **An answer or a refusal of more than 200 bytes is in a `Box`** when its enum has a variant for each status. Reading its fields still compiles. Write `*answer` for the value itself, and `Box::new(...)` where you make one. A pattern can't look inside a `Box`, so `Ok(Pet { id, .. })` becomes `Ok(pet)`, with `let Pet { id, .. } = *pet;` after it.
+- **Three structs have a new field**, for who builds them by hand: `http::Call` has `name`, `cli::Command` has `heads` and `cli::Argument` has `emptied_by`.
+
+These change what a command does or prints, for who has a script or a test on it:
+
+- An error has the command and not the operation id. After a 404, a 405 or a 501 that the contract doesn't have, it starts with the server's own sentence.
+- The heads of a table are words: `ACCOUNT ID`, and not `ACCOUNTID`. `--json` is the same.
+- In the body of a `PATCH`, a field that isn't optional and has a default is now a required argument. The command sent that default before, over the value that the server had.
 
 ## Work on it
 
