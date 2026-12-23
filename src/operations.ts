@@ -107,8 +107,7 @@ function resolveOperation(
 		parameters: parameters.map((parameter, index) =>
 			resolveParameter(program, parameter, fields[index]),
 		),
-		body: body &&
-			type && { field, contentType: body.contentTypes[0], type },
+		body: body && type && { field, contentType: body.contentTypes[0], type },
 		answers: responses
 			.map((response) => resolveAnswer(program, resolver, response, owner))
 			.sort((a, b) => rank(a) - rank(b)),

@@ -1,4 +1,8 @@
 import {
+	getNotToolReason,
+	getToolEffect,
+} from "@kattebak/typespec-mcp-emitter";
+import {
 	getDoc,
 	getMaxItems,
 	getMaxLength,
@@ -13,7 +17,6 @@ import {
 	serializeValueAsJson,
 	type Type,
 } from "@typespec/compiler";
-import { getNotToolReason, getToolEffect } from "@kattebak/typespec-mcp-emitter";
 import { getExtensions } from "@typespec/openapi";
 import { reportDiagnostic, stateKeys } from "./lib.js";
 import { claimName, toKebabCase, toSentence } from "./names.js";
@@ -138,7 +141,8 @@ function resolveCommand(
 			permissionExtension &&
 			getExtensions(program, target).get(permissionExtension as `x-${string}`),
 		arguments: [...parameters, ...bodyArguments(program, body?.type, taken)],
-		page: parameter && token && { parameter: parameter.name, field: token.name },
+		page: parameter &&
+			token && { parameter: parameter.name, field: token.name },
 		items,
 		columns,
 	};
@@ -289,7 +293,9 @@ function docOf(type: TypeRef | undefined): string | undefined {
 
 function hasMark(field: Field, mark: string): boolean {
 	return Boolean(
-		field.source?.decorators.some(({ definition }) => definition?.name === mark),
+		field.source?.decorators.some(
+			({ definition }) => definition?.name === mark,
+		),
 	);
 }
 

@@ -17,6 +17,9 @@ all = { level = "deny", priority = -1 }
 [profile.dev]
 debug = false
 
-# clap checks the commands it gets only with these.
+# This crate only runs tests, so it has to compile fast. clap checks the commands it
+# gets only with debug assertions.
 [profile.release]
 debug-assertions = true
+incremental = true
+opt-level = 1

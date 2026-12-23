@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolvePath } from "@typespec/compiler";
 import { createTester } from "@typespec/compiler/testing";
-import { resolveTypes } from "./types.js";
+import { resolveContract } from "./operations.js";
 
 const tester = createTester(resolvePath(import.meta.dirname, ".."), {
 	libraries: ["@typespec/http"],
@@ -12,7 +12,8 @@ const tester = createTester(resolvePath(import.meta.dirname, ".."), {
 
 async function resolve(code: string) {
 	const { program } = await tester.compile(code);
-	const names = resolveTypes(program).map(({ name }) => name);
+	const { types } = resolveContract(program);
+	const names = types.map(({ name }) => name);
 	return { names, codes: program.diagnostics.map(({ code }) => code) };
 }
 

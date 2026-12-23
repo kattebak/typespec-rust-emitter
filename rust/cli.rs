@@ -133,10 +133,11 @@ impl Command {
         if let Some(permission) = self.permission {
             command = command.after_help(format!("Needs the permission {permission}."));
         }
-        command.arg(flag(
-            "json",
-            "Print what the server sent, unchanged. Each page is an answer of its own",
-        ))
+        let json = match self.page {
+            Some(_) => "Print what the server sent, unchanged, one answer for each page",
+            None => "Print what the server sent, unchanged",
+        };
+        command.arg(flag("json", json))
     }
 
     fn takes_input(&self) -> bool {
@@ -196,9 +197,8 @@ impl Command {
             .takes_input()
             .then(|| matches.get_one::<String>("input"));
         let mut body = match input.flatten() {
-            Some(path) => {
-                serde_json::from_str(&read_file(path)?).map_err(|error| format!("{path}: {error}"))?
-            }
+            Some(path) => serde_json::from_str(&read_file(path)?)
+                .map_err(|error| format!("{path}: {error}"))?,
             None => Value::Object(Map::new()),
         };
         let mut fields = Map::new();
@@ -256,6 +256,9 @@ impl Argument {
             return vec![argument.required(true)];
         }
         argument = argument.long(self.name).allow_negative_numbers(true);
+        if self.is_required {
+            argument = argument.help_heading("Required");
+        }
         if self.is_required && self.place == Place::Parameter {
             argument = argument.required(true);
         } else if self.is_required {
@@ -270,6 +273,11 @@ impl Argument {
                 .require_equals(true)
                 .default_missing_value("true");
         }
+        argument = match self.kind {
+            Kind::Json => argument.value_name("json"),
+            Kind::Secret => argument.value_name("file"),
+            _ => argument,
+        };
         if let Some(fallback) = self.fallback {
             argument = argument.default_value(fallback);
         }
@@ -433,7 +441,11 @@ impl Listing {
     fn blocks(&self, items: &[Value]) -> String {
         let block = |(index, item): (usize, &Value)| {
             let is_first = self.count + index == 0;
-            let gap = if is_first || !is_nested(item) { "" } else { "\n" };
+            let gap = if is_first || !is_nested(item) {
+                ""
+            } else {
+                "\n"
+            };
             format!("{gap}{}", block(item, ""))
         };
         items.iter().enumerate().map(block).collect()

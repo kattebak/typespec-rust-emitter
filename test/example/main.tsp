@@ -1,5 +1,7 @@
+import "@kattebak/typespec-rust-emitter";
 import "@typespec/http";
 
+using Kattebak.Rust;
 using TypeSpec.Http;
 
 @service(#{ title: "Pet Store" })
@@ -90,7 +92,7 @@ model Pet {
 
   @doc("""
     What to call it.
-
+    
     - "Quotes" and \\ are fine.
     """)
   name: string;
@@ -125,14 +127,14 @@ model Pet {
     `2fa`: boolean;
     level: 1 | 2;
   };
-
   #suppress "@kattebak/typespec-rust-emitter/untagged-union" "Covers the fallback to JSON"
   either: string | int32[];
 }
 
 model Page<T> {
   items: T[];
-  next?: string;
+  @continuationToken next?: string;
+  total?: int32;
 }
 
 model Tag {
@@ -149,7 +151,13 @@ model Refused {
 
 @route("/pets")
 interface Pets {
-  @get list(@query color?: Color): Page<Pet>;
+  @commandColumns("id", "name", "color", "nested")
+  @get
+  list(
+    @query color?: Color,
+    @query @continuationToken after?: string,
+  ): Page<Pet>;
+
   @post create(@body pet: Pet): Pet | Refused;
   @post @route("/{id}/name") rename(@path id: PetId, name: string | null): {
     @header("X-Request-Id") requestId?: string;

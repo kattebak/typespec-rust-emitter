@@ -219,7 +219,11 @@ fn serde_json_reads_a_float_exactly() {
 fn serde_json_keeps_the_order_of_fields() {
     let json = r#"{"b":1,"a":2}"#;
     let value: serde_json::Value = serde_json::from_str(json).unwrap();
-    assert_eq!(value.to_string(), json, "enable preserve_order of serde_json");
+    assert_eq!(
+        value.to_string(),
+        json,
+        "enable preserve_order of serde_json"
+    );
 }
 
 pub(super) use {integer_enum, newtype, string_enum, tagged_union};
