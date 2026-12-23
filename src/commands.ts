@@ -58,15 +58,20 @@ export interface Command {
 	name: string;
 	doc: string;
 	operation: Operation;
-	/** Whether it asks before it goes on. */
-	isDestructive: boolean;
+	/** Whether it needs a yes before it goes on. */
+	asksFirst: boolean;
 	permission?: string;
 	arguments: Argument[];
-	/** The parameter and the field of the answer that hold the token of the next page. */
+	/**
+	 * The parameter and the field of the answer that hold the token of the next page. Only
+	 * for an operation that changes nothing, because each page sends it again.
+	 */
 	page?: { parameter: string; field: string };
 	/** The type of the items, when the answer is a list, and the field that holds them. */
 	items?: { field?: string; type: TypeRef };
 	columns: string[];
+	/** The field of the answer that counts what the server didn't do. */
+	failures?: string;
 }
 
 /** Arguments the runtime adds to commands itself. */
@@ -98,10 +103,17 @@ function resolveCommand(
 	const target = http.operation;
 	const answer = operation.answers.find(({ isRefusal }) => !isRefusal)?.type;
 	const answered = fieldsOf(answer);
+	// Without a mark, only a GET is sure to do no harm.
+	const isGet = http.verb === "get" || http.verb === "head";
+	const effect = getToolEffect(program, target) ?? (isGet ? "Read" : "Destroy");
 	const token = answered.find(isPageToken);
 	const parameter = fieldsOf({ kind: "declared", declaration: request }).find(
 		isPageToken,
 	);
+	const page =
+		effect === "Read" && parameter && token
+			? { parameter: parameter.name, field: token.name }
+			: undefined;
 	const items = findItems(answer, token);
 	const columns: string[] =
 		program.stateMap(stateKeys.commandColumns).get(target) ?? [];
@@ -118,11 +130,10 @@ function resolveCommand(
 	if (!about.some(Boolean)) {
 		about.push(toSentence(target.name), docOf(items?.type ?? answer));
 	}
-	const effect = getToolEffect(program, target);
 	const taken = new Set(TAKEN_ARGUMENTS);
 	const parameters = operation.parameters.flatMap(({ field, place }, index) => {
 		const source = shapeFields(request.shape)[index];
-		if (source === parameter && token) return [];
+		if (page && source === parameter) return [];
 		const argument = resolveArgument(program, source, taken);
 		return [
 			{
@@ -136,15 +147,15 @@ function resolveCommand(
 		name,
 		doc: about.filter(Boolean).join("\n\n"),
 		operation,
-		isDestructive: effect ? effect === "Destroy" : http.verb === "delete",
+		asksFirst: effect === "Destroy",
 		permission:
 			permissionExtension &&
 			getExtensions(program, target).get(permissionExtension as `x-${string}`),
 		arguments: [...parameters, ...bodyArguments(program, body?.type, taken)],
-		page: parameter &&
-			token && { parameter: parameter.name, field: token.name },
+		page,
 		items,
 		columns,
+		failures: answered.find((field) => hasMark(field, "@failureCount"))?.name,
 	};
 }
 

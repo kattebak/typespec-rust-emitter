@@ -140,7 +140,7 @@ export interface Payload {
 	/** Absent when the answer is only a status. */
 	type?: TypeRef;
 	/** Set when the type is a struct of these headers and the body. */
-	parts?: { headers: string[]; isText: boolean };
+	parts?: { headers: string[]; textTypes: string[] };
 }
 
 /**
@@ -191,7 +191,10 @@ export class TypeResolver {
 				],
 			}),
 		);
-		return { type: parts, parts: { headers: Object.keys(headers), isText } };
+		const textTypes = isText
+			? body.contentTypes.map((type) => type.split(";")[0].trim())
+			: [];
+		return { type: parts, parts: { headers: Object.keys(headers), textTypes } };
 	}
 
 	#header(name: string, header: ModelProperty, owner: Declared): Field {

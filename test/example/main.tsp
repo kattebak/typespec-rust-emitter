@@ -142,6 +142,11 @@ model Tag {
   text: string;
 }
 
+model Fed {
+  fed: int32;
+  @failureCount missed: int32;
+}
+
 @error
 model Refused {
   @statusCode status: 409;
@@ -169,4 +174,10 @@ interface Pets {
   };
   #suppress "@typespec/http/metadata-ignored" "Covers a body that keeps its @path property"
   @put @route("/tag") tag(@body tag: Tag): void;
+  @post
+  @route("/feed")
+  feed(): Fed;
+  @post
+  @route("/wake")
+  wake(): OkResponse;
 }

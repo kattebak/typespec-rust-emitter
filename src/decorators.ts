@@ -1,4 +1,8 @@
-import type { DecoratorContext, Operation } from "@typespec/compiler";
+import type {
+	DecoratorContext,
+	ModelProperty,
+	Operation,
+} from "@typespec/compiler";
 import { reportDiagnostic, stateKeys } from "./lib.js";
 
 function commandName(
@@ -24,6 +28,9 @@ function commandColumns(
 	program.stateMap(stateKeys.commandColumns).set(target, columns);
 }
 
+/** The compiler keeps the mark with the property, also where a model spreads it. */
+function failureCount(_: DecoratorContext, _target: ModelProperty): void {}
+
 export const $decorators = {
-	"Kattebak.Rust": { commandName, commandColumns },
+	"Kattebak.Rust": { commandName, commandColumns, failureCount },
 };

@@ -35,7 +35,7 @@ function renderCommand(command: Command): string {
 			call: `&<${operation} as http::Operation>::CALL`,
 			check: `http::check::<${operation}>`,
 			read: `http::read_any::<${operation}>`,
-			is_destructive: String(command.isDestructive),
+			asks_first: String(command.asksFirst),
 			permission: renderOption(command.permission),
 			arguments: list === "" ? "&[]" : `&[\n${list}        ]`,
 			page: page
@@ -44,6 +44,7 @@ function renderCommand(command: Command): string {
 			is_list: String(command.items !== undefined),
 			items: renderOption(command.items?.field),
 			columns: renderList(command.columns),
+			failures: renderOption(command.failures),
 		},
 		1,
 	);

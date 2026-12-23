@@ -17,16 +17,20 @@ pub struct Command {
     pub check: fn(&Value) -> serde_json::Result<()>,
     /// Reads an answer with the types of the contract.
     pub read: fn(Reply) -> Result<(), Error<()>>,
-    pub is_destructive: bool,
+    /// Whether it needs a yes, because the contract doesn't say that it is harmless.
+    pub asks_first: bool,
     pub permission: Option<&'static str>,
     pub arguments: &'static [Argument],
-    /// The parameter and the field of the answer that hold the token of the next page.
+    /// The parameter and the field of the answer that hold the token of the next page. Only
+    /// an operation that changes nothing has them, because each page sends it again.
     pub page: Option<(&'static str, &'static str)>,
     /// Whether the answer is a list.
     pub is_list: bool,
     /// The field that holds the items. Without one the list is the whole answer.
     pub items: Option<&'static str>,
     pub columns: &'static [&'static str],
+    /// The field of the answer that counts what the server didn't do.
+    pub failures: Option<&'static str>,
 }
 
 pub struct Argument {
@@ -127,7 +131,7 @@ impl Command {
                 "Take the body from a JSON file, or - for standard input. Other arguments replace its fields",
             ));
         }
-        if self.is_destructive {
+        if self.asks_first {
             command = command.arg(flag("yes", "Go on without a question"));
         }
         if let Some(permission) = self.permission {
@@ -149,7 +153,7 @@ impl Command {
     /// Sends the operation and prints what the server answers, page after page.
     pub async fn run(&self, client: &Client, matches: &ArgMatches) -> Result<(), Error<()>> {
         match self.send(client, matches).await {
-            // The reader has seen enough, such as `head`.
+            // The reader has seen enough, such as `head`. A refusal comes before this error.
             Err(Error::Output(error)) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
             result => result,
         }
@@ -158,7 +162,8 @@ impl Command {
     async fn send(&self, client: &Client, matches: &ArgMatches) -> Result<(), Error<()>> {
         let mut fields = self.fields(matches).map_err(Error::Invalid)?;
         (self.check)(&fields).map_err(|error| Error::Invalid(error.to_string()))?;
-        if self.is_destructive && !matches.get_flag("yes") {
+        self.check_limits(&fields).map_err(Error::Invalid)?;
+        if self.asks_first && !matches.get_flag("yes") {
             self.confirm()?;
         }
         let is_json = matches.get_flag("json");
@@ -170,25 +175,51 @@ impl Command {
                 let token = answer.as_ref()?.get(field)?.as_str()?;
                 (!token.is_empty()).then(|| (parameter, token.to_owned()))
             });
-            if is_json {
-                print_unchanged(&reply.text)?;
-                if reply.is_refusal() {
-                    let reply = Box::new(reply);
-                    return Err(Error::Refused { reply, refusal: () });
-                }
-            } else {
-                let text = reply.text.clone();
-                (self.read)(reply)?;
-                match answer {
-                    Some(answer) => print(&listing.page(self, answer, next.is_none()))?,
-                    None => print(&lines(&text, ""))?,
-                }
-            }
+            let failures = self.failures(answer.as_ref());
+            let text = reply.text.clone();
+            let read = (self.read)(reply);
+            let printed = match answer {
+                _ if is_json => print_unchanged(&text),
+                _ if read.is_err() => Ok(()),
+                Some(answer) => print(&listing.page(self, answer, next.is_none())),
+                None => print(&lines(&text, "")),
+            };
+            read.and(failures).and(printed)?;
             let Some((parameter, token)) = next else {
                 return Ok(());
             };
             fields[parameter] = token.into();
         }
+    }
+
+    fn failures(&self, answer: Option<&Value>) -> Result<(), Error<()>> {
+        let count = self
+            .failures
+            .and_then(|name| Some((name, answer?.get(name)?)));
+        match count {
+            Some((name, count)) if *count != 0 => {
+                Err(Error::Incomplete(format!("{name} is {}", shown(count))))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Holds a value from `--input` to the same limits as one from an argument.
+    fn check_limits(&self, fields: &Value) -> Result<(), String> {
+        for argument in self.arguments {
+            let parent = match (argument.place, self.call.body) {
+                (Place::Body, Some((body, _))) => &fields[body],
+                _ => fields,
+            };
+            let value = match argument.field {
+                Some(field) => &parent[field],
+                None => parent,
+            };
+            argument
+                .check(value)
+                .map_err(|error| format!("--{}: {error}", argument.name))?;
+        }
+        Ok(())
     }
 
     /// The fields of the request, by their names in the contract.
@@ -232,11 +263,12 @@ impl Command {
     fn confirm(&self) -> Result<(), Error<()>> {
         let name = self.name.join(" ");
         if !std::io::stdin().is_terminal() {
-            let reason = format!("{name} can't be undone. Add --yes to go on without a question.");
+            let reason =
+                format!("{name} may be impossible to undo. Add --yes to go on without a question.");
             return Err(Error::Invalid(reason));
         }
         let about = first_sentence(self.help);
-        eprint!("{about}\n{name} can't be undone. Go on? [y/N] ");
+        eprint!("{about}\n{name} may be impossible to undo. Go on? [y/N] ");
         let mut answer = String::new();
         std::io::stdin()
             .read_line(&mut answer)
@@ -295,12 +327,21 @@ impl Argument {
             return Ok(None);
         };
         let mut values: Vec<_> = values.cloned().collect();
-        let Some((min, max)) = self.items else {
-            return Ok(values.pop());
-        };
-        within(values.len(), min, max)
-            .map_err(|error| format!("--{} takes {error} values", self.name))?;
-        Ok(Some(values.into()))
+        match self.items {
+            Some(_) => Ok(Some(values.into())),
+            None => Ok(values.pop()),
+        }
+    }
+
+    fn check(&self, value: &Value) -> Result<(), String> {
+        match (self.items, value) {
+            (Some((min, max)), Value::Array(values)) => {
+                within(values.len(), min, max)
+                    .map_err(|error| format!("it takes {error} values"))?;
+                values.iter().try_for_each(|value| self.kind.check(value))
+            }
+            _ => self.kind.check(value),
+        }
     }
 }
 
@@ -320,28 +361,42 @@ impl Kind {
     }
 
     fn parse(self, text: &str) -> Result<Value, String> {
-        match self {
-            Self::Text(min, max) => within(text.chars().count(), min, max)
-                .map(|()| text.into())
-                .map_err(|error| format!("it takes {error} characters")),
-            Self::Integer(min, max) => {
+        let value = match self {
+            Self::Text(..) => text.into(),
+            Self::Integer(..) => {
                 let number = text.parse().map_err(|_| "it isn't a whole number")?;
-                within(number, min, max).map_err(|error| format!("it takes {error}"))?;
-                Number::from_i128(number)
-                    .map(Value::from)
-                    .ok_or_else(|| "it is too large".to_owned())
+                Number::from_i128(number).ok_or("it is too large")?.into()
             }
-            Self::Float(min, max) => {
+            Self::Float(..) => {
                 let number = text.parse().map_err(|_| "it isn't a number")?;
-                within(number, min, max).map_err(|error| format!("it takes {error}"))?;
-                Number::from_f64(number)
-                    .map(Value::from)
-                    .ok_or_else(|| "it isn't a number".to_owned())
+                Number::from_f64(number).ok_or("it isn't a number")?.into()
             }
-            Self::Secret => {
-                read_file(text).map(|secret| secret.trim_end_matches(['\r', '\n']).into())
+            Self::Secret => read_file(text)?.trim_end_matches(['\r', '\n']).into(),
+            _ => serde_json::from_str(text).map_err(|error| format!("it isn't JSON: {error}"))?,
+        };
+        self.check(&value)?;
+        Ok(value)
+    }
+
+    /// Checks the limits. Whether the value has the right type is up to the types.
+    fn check(self, value: &Value) -> Result<(), String> {
+        match (self, value) {
+            (Self::Text(min, max), Value::String(text)) => within(text.chars().count(), min, max)
+                .map_err(|error| format!("it takes {error} characters")),
+            (Self::Integer(min, max), Value::Number(number)) => number
+                .as_i128()
+                .map_or(Ok(()), |number| within(number, min, max))
+                .map_err(|error| format!("it takes {error}")),
+            (Self::Float(min, max), Value::Number(number)) => number
+                .as_f64()
+                .map_or(Ok(()), |number| within(number, min, max))
+                .map_err(|error| format!("it takes {error}")),
+            (Self::Choice(choices), Value::String(text))
+                if choices.iter().all(|Choice(own, _)| own != text) =>
+            {
+                Err(format!("it can't be \"{text}\""))
             }
-            _ => serde_json::from_str(text).map_err(|error| format!("it isn't JSON: {error}")),
+            _ => Ok(()),
         }
     }
 }

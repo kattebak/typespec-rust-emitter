@@ -63,7 +63,7 @@ test("the marks of the contract win", async () => {
 	`);
 	assert.deepEqual(codes, []);
 	assert.deepEqual(
-		commands.map(({ name, isDestructive }) => [name, isDestructive]),
+		commands.map(({ name, asksFirst }) => [name, asksFirst]),
 		[
 			["folders list", false],
 			["label delete", true],
@@ -73,6 +73,32 @@ test("the marks of the contract win", async () => {
 	);
 	assert.deepEqual(commands[0].columns, ["path", "id"]);
 	assert.equal(commands[0].permission, "mail:read");
+});
+
+test("without a mark only a GET runs at once, and only what reads goes on by itself", async () => {
+	const { commands, codes } = await resolve(`
+		model Page { items: string[]; @continuationToken next?: string; }
+		/** x */ @route("/pets") op listPets(@query @continuationToken after?: string): Page;
+		/** x */ @route("/pets") @post op buyPet(): void;
+		/** x */ @route("/toys") @post op orderToys(@query @continuationToken after?: string): Page;
+		/** x */ @route("/vets") @post @toolEffect(ToolEffect.Read)
+		op searchVets(@query @continuationToken after?: string): Page;
+	`);
+	assert.deepEqual(codes, []);
+	assert.deepEqual(
+		commands.map((command) => [
+			command.name,
+			command.asksFirst,
+			command.page?.field,
+			command.arguments.map(({ name }) => name),
+		]),
+		[
+			["pets buy", true, undefined, []],
+			["pets list", false, "next", []],
+			["toys order", true, undefined, ["after"]],
+			["vets search", false, "next", []],
+		],
+	);
 });
 
 test("a mark that can't be right stops the build", async () => {

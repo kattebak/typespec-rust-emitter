@@ -163,12 +163,17 @@ async fn an_operation_without_an_answer_answers_nothing() {
         .await
         .unwrap();
 
-    let server = Server::new(&[("302 Found\r\nlocation: /login", "")]);
+    let server = Server::new(&[("202 Accepted\r\nx-correlation-id: c-44", "")]);
     let error = Client::new(&server.address, None)
         .send(&delete)
         .await
         .unwrap_err();
-    assert_eq!(error.to_string(), "The server answered with status 302");
+    assert_eq!(
+        error.to_string(),
+        "The server answered with status 202, which the contract doesn't have\n\
+         (operation LabelDetailOperations_deleteLabel, correlation id c-44)\n\
+         The server may have done it. Look before you try again."
+    );
 }
 
 #[tokio::test]
@@ -198,10 +203,34 @@ async fn a_text_answer_is_read_and_a_wrong_address_is_never_sent() {
 }
 
 #[tokio::test]
+async fn a_path_never_ends_up_in_another_part_of_the_address() {
+    let server = Server::new(&[("204 No Content", "")]);
+    let delete = DeleteLabel {
+        account_id: id("a"),
+        label_id: id("l"),
+    };
+    let address = &server.address;
+    for wrong in [
+        &format!("{address}?tenant=1"),
+        &format!("{address}#top"),
+        "localhost:3000",
+    ] {
+        let error = Client::new(wrong, None).send(&delete).await.unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{error}");
+    }
+    let client = Client::new(&format!("{address}/"), None);
+    client.send(&delete).await.unwrap();
+    assert_eq!(
+        first_line(&server.requests()),
+        "DELETE /api/accounts/a/labels/l HTTP/1.1"
+    );
+}
+
+#[tokio::test]
 async fn a_busy_server_gets_the_same_request_again() {
     let server = Server::new(&[
         ("429 Too Many Requests\r\nretry-after: 0", ""),
-        ("200 OK", ""),
+        ("204 No Content", ""),
     ]);
     let tag = SendTag {
         body: Tag {

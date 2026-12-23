@@ -67,14 +67,17 @@ installs package:
     npx tsp compile main.tsp --config tspconfig.yaml --output-dir "$folder/out"
     test -s out/rust/commands.rs
 
-# Put the version of package.json on a GitHub release, unless it has one. CI runs this.
+# Put the version of package.json on a GitHub release and install it from there. A commit
+# that didn't make the release of its version has nothing to do. CI runs this.
 release: pack
     #!/usr/bin/env bash
     set -euo pipefail
     version=v$(node -p 'require("./package.json").version')
-    if gh release view "$version" > build/package/release.txt; then
+    head=$(git rev-parse HEAD)
+    if ! gh release view "$version" > build/package/release.txt; then
+        gh release create "$version" build/package/*.tgz --target "$head" --generate-notes
+    elif [ "$(gh release view "$version" --json targetCommitish --jq .targetCommitish)" != "$head" ]; then
         echo "$version is released already."
         exit
     fi
-    gh release create "$version" build/package/*.tgz --target "$(git rev-parse HEAD)" --generate-notes
     just installs "$(gh release view "$version" --json assets --jq '.assets[0].url')"

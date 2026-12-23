@@ -74,15 +74,15 @@ async fn main() -> ExitCode {
 - A structure takes JSON.
 - A field that can be `null` also has `--no-<name>`.
 - A `@secret` takes a file, `--password-file`, so that it stays out of the list of processes. `-` is standard input.
-- `--input` takes the whole body from a JSON file, and other arguments replace its fields.
+- `--input` takes the whole body from a JSON file, and other arguments replace its fields. The same limits hold for both.
 
-**Output.** An answer prints as `name: value` lines, and a list with `@commandColumns` as a table. A list with a `@continuationToken` prints every page, as it comes in. Control characters show as their code, such as `\u{1b}`.
+**Output.** An answer prints as `name: value` lines, and a list with `@commandColumns` as a table. A list with a `@continuationToken` prints every page, as it comes in, when the operation only reads. Any other operation is sent once, and takes the token as an argument. Control characters show as their code, such as `\u{1b}`.
 
-`--json` prints the text the server sent, unchanged and without a look at the types. Each page is an answer of its own.
+`--json` prints the text the server sent, unchanged. Each page is an answer of its own. The types still read it, so the exit code is the same with and without `--json`.
 
-**Questions.** A command that destroys something asks first. Without a terminal it refuses, unless it gets `--yes`.
+**Questions.** A `GET` runs at once. Every other operation asks first, until the contract says with `@toolEffect` that it is harmless. Without a terminal it refuses, unless it gets `--yes`.
 
-**Exit codes.** 1 for a refusal, and 2 for wrong use.
+**Exit codes.** 0 only for an answer that the contract has, 2 for wrong use, and 1 for anything else. A login page with status 200, a status the contract doesn't have and an answer the types refuse all give 1.
 
 ### Marks in the contract
 
@@ -101,13 +101,14 @@ using TypeSpec.OpenAPI;
 op listMailboxes(): MailboxList;
 ```
 
-| Mark                         | Effect                                                                                                               |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `@commandName("a b")`        | Replaces the derived name.                                                                                           |
-| `@commandColumns("a", "b")`  | Prints the items of a list as a table of these fields.                                                               |
-| `@toolEffect(ToolEffect...)` | `Destroy` asks first, and the others don't. Without it, only `DELETE` asks.                                          |
-| `@notTool("reason")`         | Leaves the operation out of the commands. The client keeps it.                                                       |
-| An OpenAPI extension         | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds. |
+| Mark                         | Effect                                                                                                                                                                                                            |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@commandName("a b")`        | Replaces the derived name.                                                                                                                                                                                        |
+| `@commandColumns("a", "b")`  | Prints the items of a list as a table of these fields.                                                                                                                                                            |
+| `@toolEffect(ToolEffect...)` | `Read` and `Change` run at once, and `Destroy` asks first. Without a mark, a `GET` counts as `Read` and the rest as `Destroy`. An operation that sends mail needs `Destroy` too, because nobody can take it back. |
+| `@failureCount`              | On the field of an answer that counts what the server didn't do. The command ends with 1 unless it is 0.                                                                                                          |
+| `@notTool("reason")`         | Leaves the operation out of the commands. The client keeps it.                                                                                                                                                    |
+| An OpenAPI extension         | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds.                                                                                              |
 
 All of them are optional. `@toolEffect` and `@notTool` are those of [typespec-mcp-emitter](https://github.com/kattebak/typespec-mcp-emitter).
 
@@ -129,7 +130,7 @@ match client.send(&DeleteMessages { body }).await {
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `Invalid`    | The values can't make a request. Nothing was sent.                                                                                   |
 | `Lost`       | The server can't be reached, or its answer never came. The text warns when the server may have made the change.                      |
-| `Refused`    | The server said no. `refusal` has a variant for each status in the contract.                                                         |
+| `Refused`    | The server said no, or gave a status the contract doesn't have. `refusal` has a variant for each status in the contract.             |
 | `Unreadable` | The types refuse the answer. The text names the operation and the `x-correlation-id` of the answer, so that the server can be fixed. |
 
 Nothing is sent twice, with one exception. After a 429 with `Retry-After` in seconds, the server did nothing yet, so the client says so, waits that long and goes on.

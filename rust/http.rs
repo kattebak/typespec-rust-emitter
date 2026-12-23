@@ -1,5 +1,6 @@
 use super::runtime::visible;
 use serde::Serialize;
+use serde::de::Error as _;
 use serde_json::{Map, Value};
 use std::error::Error as _;
 use std::fmt;
@@ -60,8 +61,17 @@ impl Reply {
         serde_json::from_str(&self.text)
     }
 
-    /// Reads a struct of headers and a body.
-    pub fn parts<T>(&self, names: &[&str], is_text: bool) -> serde_json::Result<T>
+    /// Accepts an answer that is only a status. With a body it is another one, such as a
+    /// login page.
+    pub fn nothing(&self) -> serde_json::Result<()> {
+        match self.text.as_str() {
+            "" => Ok(()),
+            _ => Err(serde_json::Error::custom("the contract has no body for it")),
+        }
+    }
+
+    /// Reads a struct of headers and a body, which is JSON unless it has a type of text.
+    pub fn parts<T>(&self, names: &[&str], text_types: &[&str]) -> serde_json::Result<T>
     where
         T: serde::de::DeserializeOwned,
     {
@@ -71,7 +81,16 @@ impl Reply {
                 parts.insert((*name).to_owned(), value.into());
             }
         }
-        if is_text {
+        if !text_types.is_empty() {
+            let found = self.header("content-type").unwrap_or("none");
+            let essence = found.split(';').next().unwrap_or_default().trim();
+            if !text_types
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(essence))
+            {
+                let reason = format!("its content type is {found}");
+                return Err(serde_json::Error::custom(reason));
+            }
             parts.insert("body".to_owned(), self.text.as_str().into());
         } else if !self.text.is_empty() {
             parts.insert("body".to_owned(), self.json()?);
@@ -83,10 +102,10 @@ impl Reply {
         self.headers.get(name)?.to_str().ok()
     }
 
-    /// A redirect that the contract doesn't have comes from something before the server,
-    /// such as a login page, so nothing was done.
+    /// A status that the contract doesn't have can come from something before the server,
+    /// such as a login page, so it never counts as done.
     pub fn is_refusal(&self) -> bool {
-        self.status >= 400 || self.status >= 300 && !self.is_known()
+        self.status >= 400 || !self.is_known()
     }
 
     fn is_known(&self) -> bool {
@@ -119,6 +138,8 @@ pub enum Error<R> {
         reply: Box<Reply>,
         source: serde_json::Error,
     },
+    /// The server did only a part of it. The text says what counts the rest.
+    Incomplete(String),
     /// The answer can't be written to the output.
     Output(std::io::Error),
 }
@@ -146,19 +167,23 @@ impl<R> fmt::Display for Error<R> {
             Self::Lost { call, source } => {
                 write!(f, "The answer to {} got lost", call.operation)?;
                 write_causes(f, source)?;
-                match call.method {
-                    "GET" => Ok(()),
-                    _ => f.write_str("\nThe server may have done it. Look before you try again."),
-                }
+                write_doubt(f, call)
             }
             Self::Refused { reply, .. } => write_refusal(f, reply),
-            Self::Unreadable { reply, source } => write!(
-                f,
-                "The server answered with status {}, but the answer can't be read: {}\n({})",
-                reply.status,
-                visible(&source.to_string()),
-                reply.trace(),
-            ),
+            Self::Unreadable { reply, source } => {
+                write!(
+                    f,
+                    "The server answered with status {}, but the answer can't be read: {}\n({})",
+                    reply.status,
+                    visible(&source.to_string()),
+                    reply.trace(),
+                )?;
+                match reply.status {
+                    400.. => Ok(()),
+                    _ => write_doubt(f, reply.call),
+                }
+            }
+            Self::Incomplete(reason) => write!(f, "Not everything was done: {reason}"),
             Self::Output(source) => write!(f, "Can't write the answer: {source}"),
         }
     }
@@ -173,8 +198,24 @@ fn write_causes(f: &mut fmt::Formatter<'_>, error: &reqwest::Error) -> fmt::Resu
     Ok(())
 }
 
+/// Without a clear answer to a change, only the person can find out.
+fn write_doubt(f: &mut fmt::Formatter<'_>, call: &Call) -> fmt::Result {
+    match call.method {
+        "GET" => Ok(()),
+        _ => f.write_str("\nThe server may have done it. Look before you try again."),
+    }
+}
+
 /// The server's own sentence, its code and its details.
 fn write_refusal(f: &mut fmt::Formatter<'_>, reply: &Reply) -> fmt::Result {
+    if reply.status < 400 {
+        let (status, trace) = (reply.status, reply.trace());
+        write!(
+            f,
+            "The server answered with status {status}, which the contract doesn't have\n({trace})"
+        )?;
+        return write_doubt(f, reply.call);
+    }
     let is_unknown = reply.status == 404 && !reply.is_known();
     if is_unknown || matches!(reply.status, 405 | 501) {
         let operation = reply.call.operation;
@@ -201,8 +242,8 @@ fn write_refusal(f: &mut fmt::Formatter<'_>, reply: &Reply) -> fmt::Result {
     Ok(())
 }
 
-/// Sends operations to one server.
-#[derive(Debug, Clone)]
+/// Sends operations to one server. It has no `Debug`, which would show the token.
+#[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     server: String,
@@ -210,18 +251,20 @@ pub struct Client {
 }
 
 impl Client {
-    /// `server` is the address that the paths of the contract come after.
+    /// `server` is the address that the paths of the contract come after, without a query.
     pub fn new(server: &str, token: Option<&str>) -> Self {
         let agent = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
         let http = reqwest::Client::builder()
             .user_agent(agent)
             // A redirect is an answer, and the token is for this server only.
             .redirect(reqwest::redirect::Policy::none())
+            // Only `call` sends anything again, and it says so.
+            .retry(reqwest::retry::never())
             .build()
             .expect("the HTTP client starts");
         Self {
             http,
-            server: server.trim_end_matches('/').to_owned(),
+            server: server.to_owned(),
             token: token.map(str::to_owned),
         }
     }
@@ -256,6 +299,22 @@ impl Client {
         }
     }
 
+    /// The address of the server, checked alone so that a path can't end up in its query.
+    fn address(&self) -> Result<reqwest::Url, String> {
+        let server = &self.server;
+        let address = reqwest::Url::parse(server)
+            .map_err(|error| format!("\"{server}\" isn't an address: {error}"))?;
+        if !matches!(address.scheme(), "http" | "https") {
+            return Err(format!(
+                "\"{server}\" has to start with http:// or https://"
+            ));
+        }
+        if address.query().or(address.fragment()).is_some() {
+            return Err(format!("\"{server}\" can't have a ? or a #"));
+        }
+        Ok(address)
+    }
+
     fn request(&self, call: &Call, fields: &Value) -> Result<reqwest::Request, String> {
         let mut path = call.path.to_owned();
         let mut query = Vec::new();
@@ -275,8 +334,9 @@ impl Client {
                 Place::Header => headers.push((*name, values.join(","))),
             }
         }
-        let mut address = reqwest::Url::parse(&format!("{}{path}", self.server))
-            .map_err(|error| format!("\"{}\" isn't an address: {error}", self.server))?;
+        let mut address = self.address()?;
+        let base = address.path().trim_end_matches('/');
+        address.set_path(&format!("{base}{path}"));
         if !query.is_empty() {
             address.query_pairs_mut().extend_pairs(query);
         }
