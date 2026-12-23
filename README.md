@@ -93,9 +93,9 @@ model DeleteInput {
 }
 ```
 
-It asks unless every field with the mark has a value from its mark, also when the value comes from `--input`. A field that isn't there counts as its default in the contract. Without a default the contract doesn't say what the server does, so the command asks. It also asks when the field is missing from the body of a `PATCH`, because there it keeps the value it had.
+It asks unless every field with the mark has a value from its mark, also when the value comes from `--input`. The command compares every digit of a number. A field that isn't there counts as its default in the contract. Without a default the contract doesn't say what the server does, so the command asks. It also asks when the field is missing from the body of a `PATCH`, because there it keeps the value it had.
 
-**Exit codes.** 0 only for an answer that the contract has, 2 for wrong use, and 1 for anything else, also when a `@failureCount` says that a part wasn't done. A program that stops reading early, such as `head`, is no error for a command that reads. After a change it is, so that a lost result shows.
+**Exit codes.** 0 only for an answer that the contract has, 2 for wrong use, and 1 for anything else, also when a `@failureCount` says that a part wasn't done. A page with such failures is the last one, and shows them. A program that stops reading early, such as `head`, is no error for a command that reads. After a change it is, so that a lost result shows.
 
 ### Marks in the contract
 
@@ -114,17 +114,17 @@ using TypeSpec.OpenAPI;
 op listMailboxes(): MailboxList;
 ```
 
-| Mark                                 | Effect                                                                                                                                                                                                                        |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@commandName("a b")`                | Replaces the derived name.                                                                                                                                                                                                    |
-| `@commandColumns("a", "b")`          | Prints the items of a list as a table of these fields.                                                                                                                                                                        |
-| `@toolEffect(ToolEffect...)`         | `Read` and `Change` run at once, and `Destroy` asks first. Without a mark, a `GET` or a `HEAD` counts as `Read` and the rest as `Destroy`. An operation that sends mail needs `Destroy` too, because nobody can take it back. |
-| `@harmlessWhen(value, ...)`          | On a parameter or a field of the body: the values with which the operation erases or sends nothing. See above. With this mark an operation counts as `Destroy`, whatever its `@toolEffect` is.                                |
-| `@unixTime("milliseconds", "never")` | On a number, or a scalar that is one: it is a time since 1970, in `"seconds"` or `"milliseconds"`. The second value is optional. It is the word for 0, where that isn't a time.                                               |
-| `@failureCount`                      | On the field of an answer that counts or lists what the server didn't do. The command prints the answer, and ends with 1 unless the field is 0 or empty. It has to be a whole number or a list, and can't be optional.        |
-| `@notCommand("reason")`              | Leaves the operation out of the commands, or every operation of an interface or a namespace. The client keeps it, and so do other generators.                                                                                 |
-| `@notTool("reason")`                 | The same, for the tools of typespec-mcp-emitter as well.                                                                                                                                                                      |
-| An OpenAPI extension                 | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds. More of them have a space between, as in the `scope` of OAuth.                                           |
+| Mark                                 | Effect                                                                                                                                                                                                                              |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@commandName("a b")`                | Replaces the derived name.                                                                                                                                                                                                          |
+| `@commandColumns("a", "b")`          | Prints the items of a list as a table of these fields.                                                                                                                                                                              |
+| `@toolEffect(ToolEffect...)`         | `Read` and `Change` run at once, and `Destroy` asks first. Without a mark, a `GET` or a `HEAD` counts as `Read` and the rest as `Destroy`. An operation that sends mail needs `Destroy` too, because nobody can take it back.       |
+| `@harmlessWhen(value, ...)`          | On a parameter or a field of the body: the values with which the operation erases or sends nothing. See above. With this mark an operation counts as `Destroy`, whatever its `@toolEffect` is.                                      |
+| `@unixTime("milliseconds", "never")` | On a number, or a scalar that is one: it is a time since 1970, in `"seconds"` or `"milliseconds"`. The second value is optional. It is the word for 0, where that isn't a time.                                                     |
+| `@failureCount`                      | On the body of an answer, or a field of it, that counts or lists what the server didn't do. The command prints the answer, and ends with 1 unless that is 0 or empty. It has to be a whole number or a list, and can't be optional. |
+| `@notCommand("reason")`              | Leaves the operation out of the commands, or every operation of an interface or a namespace. The client keeps it, and so do other generators.                                                                                       |
+| `@notTool("reason")`                 | The same, for the tools of typespec-mcp-emitter as well.                                                                                                                                                                            |
+| An OpenAPI extension                 | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds. More of them are a list, or have a space between, as in the `scope` of OAuth.                                  |
 
 All of them are optional. `@toolEffect` and `@notTool` are those of [typespec-mcp-emitter](https://github.com/kattebak/typespec-mcp-emitter).
 
@@ -183,23 +183,23 @@ A field the contract doesn't have is skipped. A known kind with a missing field 
 
 ## Diagnostics
 
-| Code                       | Severity | Cause                                                                                               |
-| -------------------------- | -------- | --------------------------------------------------------------------------------------------------- |
-| `duplicate-command-name`   | error    | Two operations would be the same command. Give one of them a `@commandName`.                        |
-| `duplicate-type-name`      | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                         |
-| `invalid-command-name`     | error    | A `@commandName` isn't lowercase words with one space between them.                                 |
-| `empty-not-command-reason` | error    | A `@notCommand` has no reason.                                                                      |
-| `invalid-failure-count`    | error    | A field with `@failureCount` is optional, or is neither a whole number nor a list.                  |
-| `invalid-unix-time`        | error    | Something with `@unixTime` isn't a number in JSON.                                                  |
-| `misplaced-harmless-when`  | error    | A field with `@harmlessWhen` is inside another value of the request, where a command can't find it. |
-| `unknown-command-column`   | error    | The items of the answer don't have a field from `@commandColumns`, or there is no list.             |
-| `unsupported-type`         | error    | The emitter can't write a type that is right for every value. See below.                            |
-| `untagged-union`           | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`.      |
+| Code                       | Severity | Cause                                                                                                                                        |
+| -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `duplicate-command-name`   | error    | Two operations would be the same command. Give one of them a `@commandName`.                                                                 |
+| `duplicate-type-name`      | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                                                                  |
+| `invalid-command-name`     | error    | A `@commandName` isn't lowercase words with one space between them.                                                                          |
+| `empty-not-command-reason` | error    | A `@notCommand` has no reason.                                                                                                               |
+| `invalid-failure-count`    | error    | Something with `@failureCount` is optional, or is neither a whole number nor a list.                                                         |
+| `invalid-unix-time`        | error    | Something with `@unixTime` isn't a number in JSON.                                                                                           |
+| `misplaced-mark`           | error    | A `@harmlessWhen` or a `@failureCount` is inside another value, or a `@unixTime` in a union that became JSON. A command can't find it there. |
+| `unknown-command-column`   | error    | The items of the answer don't have a field from `@commandColumns`, or there is no list.                                                      |
+| `unsupported-type`         | error    | The emitter can't write a type that is right for every value. See below.                                                                     |
+| `untagged-union`           | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`.                                               |
 
 These are `unsupported-type`:
 
 - Numbers without a size: `decimal`, `numeric`, `integer` and `float`. Use `int32`, `int64` or `float64`.
-- `true` or `false` as a type, and a number JavaScript can't hold exactly.
+- `true` or `false` as a type, and a number JavaScript can't hold exactly. As a default or in a `@harmlessWhen` such a number is fine, but not inside a list or a structure.
 - `@discriminated` unions, and `@discriminator` on a model that others extend. A plain union of models works.
 - A model with fields of any name next to its own, such as `...Record<int32>`, or a model that is or extends a `Record`. A plain `Record<int32>` works.
 - A body that is neither JSON nor text, such as an image or a form.

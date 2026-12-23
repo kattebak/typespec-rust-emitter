@@ -109,14 +109,22 @@ test("a count of failures is found in every answer that has one", async () => {
 		model Counts { @failureCount failed: int32; }
 		model Moved { ...Counts; moved: int32; }
 		model Queued { @statusCode _: 202; @failureCount late: int32; }
-		/** x */ @post op move(): { @header etag: string; @body moved: Moved; } | Queued;
+		model Listed { @statusCode _: 203; @body @failureCount left: string[]; }
+		model Counted { @statusCode _: 206; @header contentType: "application/json"; @body @failureCount lost: int32; }
+		/** x */ @post op move(): { @header etag: string; @body moved: Moved; } | Queued | Listed | Counted;
 	`);
 	assert.deepEqual(codes, []);
 	assert.deepEqual(
-		commands[0].failures.map(({ range, field }) => [range.start, field]),
+		commands[0].failures.map(({ range, name, isBody }) => [
+			range.start,
+			name,
+			isBody,
+		]),
 		[
-			[200, "failed"],
-			[202, "late"],
+			[200, "failed", false],
+			[202, "late", false],
+			[203, "left", true],
+			[206, "lost", true],
 		],
 	);
 });
@@ -145,6 +153,18 @@ test("a mark that can't be right stops the build", async () => {
 		[
 			"/** x */ @post op move(): { @failureCount failed: string[] | null; };",
 			"invalid-failure-count",
+		],
+		[
+			"/** x */ @post op move(): { @body @failureCount failed: string[] | null; };",
+			"invalid-failure-count",
+		],
+		[
+			"/** x */ @post op move(): { @body @failureCount failed: { a: string }; };",
+			"invalid-failure-count",
+		],
+		[
+			'/** x */ op read(): { @body @unixTime("seconds") at: string; };',
+			"invalid-unix-time",
 		],
 		['/** x */ @notCommand(" ") op ping(): void;', "empty-not-command-reason"],
 		[
@@ -200,6 +220,10 @@ test("a permission can be more than one", async () => {
 		/** x */ @extension("x-scope", "mail:read  mail:send") op reply(): void;
 	`);
 	assert.deepEqual(commands[0].permissions, ["mail:read", "mail:send"]);
+	const listed = await resolve(`
+		/** x */ @extension("x-scope", #["mail:read", "mail:send"]) op reply(): void;
+	`);
+	assert.deepEqual(listed.commands[0].permissions, ["mail:read", "mail:send"]);
 });
 
 test("a field makes an operation harmless only with a value the contract names", async () => {
@@ -266,14 +290,81 @@ test("a field that a command can't find when it matters is refused", async () =>
 		"input: Tree",
 		'input: { kind: "a", ...Named } | { kind: "b" }',
 		"@harmlessWhen(false) permanent: boolean",
+		// These become JSON, which has no marks.
+		"input: Named | { a: string }",
+		"input: { either: Named | string }",
+		"input: { either: (Named | string)[] | null }",
+		"input: { either: Record<Named> | string }",
+		"input: { either: Tree | string }",
+		"input: { either: Heir | string }",
 	]) {
 		const { codes } = await resolve(`
 			model Named { @harmlessWhen(false) permanent?: boolean = false; }
 			model Tree { ...Named; inner?: Tree; }
+			model Heir extends Named {}
 			/** x */ @toolEffect(ToolEffect.Change) @post op drop(@header contentType: "application/json", @body ${body}): void;
 		`);
-		assert.deepEqual(codes, ["misplaced-harmless-when"], body);
+		assert.deepEqual(codes, ["misplaced-mark"], body);
 	}
+});
+
+test("a count of failures or a time that a command can't find is refused", async () => {
+	for (const answer of [
+		"{ result: Counts }",
+		"{ results: Counts[] }",
+		"{ @body all: Counts[] }",
+		"{ either: Counts | string }",
+		"Counts | { other: string }",
+		'{ @body one: { kind: "a", ...Counts } | { kind: "b" } }',
+		"{ @header @failureCount failed: string; @body text: string[] }",
+		"{ either: Timed | string }",
+		"{ either: Moment | string }",
+		"{ @body either: Timed | { other: string } }",
+	]) {
+		const { codes } = await resolve(`
+			model Counts { @failureCount failed: int32; }
+			model Timed { @unixTime("seconds") at: int64; }
+			@unixTime("seconds") scalar Moment extends int64;
+			model Result { result: ${answer.startsWith("{") ? "string" : answer}; }
+			/** x */ @post op move(): ${answer.startsWith("{") ? answer : "Result"};
+		`);
+		assert.deepEqual(codes, ["misplaced-mark"], answer);
+	}
+});
+
+test("a mark in a refusal or an encoded time in a union stays as it was", async () => {
+	const { codes } = await resolve(`
+		model Counts { @failureCount failed: int32; }
+		@error model Refused { @statusCode _: 409; inner: Counts; }
+		/** x */ @post op move(): { either: { @encode("unixTimestamp", int64) at: utcDateTime } | string } | Refused;
+	`);
+	assert.deepEqual(codes, []);
+});
+
+test("a number keeps every digit", async () => {
+	const { commands, codes } = await resolve(`
+		model Input {
+			@harmlessWhen(9007199254740993) a?: int64 | null = 9007199254740993;
+			@harmlessWhen(null) b?: int64 | null = 9007199254740993;
+			@harmlessWhen(9007199254740993) @encode(string) c?: int64 = 9007199254740993;
+			@minValue(-9007199254740993) @maxValue(9007199254740993) d: int64 = 9007199254740993;
+		}
+		/** x */ @post op pay(@body input: Input): void;
+	`);
+	assert.deepEqual(codes, []);
+	const [a, b, c, d] = commands[0].arguments;
+	const digits = "9007199254740993";
+	assert.deepEqual(a.harmless, { values: [digits], isWhenAbsent: true });
+	assert.deepEqual(b.harmless, { values: ["null"], isWhenAbsent: false });
+	assert.deepEqual(c.harmless, { values: [`"${digits}"`], isWhenAbsent: true });
+	assert.equal(d.fallback, digits);
+	assert.ok(d.kind.kind === "Integer");
+	assert.equal(`${d.kind.min} ${d.kind.max}`, `-${digits} ${digits}`);
+
+	const nested = await resolve(`
+		/** x */ @post op pay(@body input: { a: { b: int64 } = #{ b: 9007199254740993 }; }): void;
+	`);
+	assert.deepEqual(nested.codes, ["unsupported-type"]);
 });
 
 test("a time is found by its mark, its encoding or its scalar", async () => {
@@ -290,6 +381,7 @@ test("a time is found by its mark, its encoding or its scalar", async () => {
 			count: int64;
 		}
 		/** x */ op read(): { ...Times };
+		/** x */ @route("/now") op now(): { @header contentType: "application/json"; @body @unixTime("seconds") at: int64 };
 	`);
 	assert.deepEqual(codes, []);
 	const written = renderTimesModule(commands.map(({ operation }) => operation));

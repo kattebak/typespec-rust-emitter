@@ -28,11 +28,17 @@ pub struct Command {
     /// The field that holds the items. Without one the list is the whole answer.
     pub items: Option<&'static str>,
     pub columns: &'static [&'static str],
-    /// The fields that count or list what the server didn't do, each with the statuses of
-    /// its answer.
-    pub failures: &'static [((u16, u16), &'static str)],
+    pub failures: &'static [Failures],
     /// Where its answers have times, each with the statuses of its answer.
     pub times: &'static [((u16, u16), &'static Times)],
+}
+
+/// What counts or lists what the server didn't do, in the answers with these statuses.
+pub struct Failures {
+    pub statuses: (u16, u16),
+    pub name: &'static str,
+    /// Whether it is the whole body, and not a field of it.
+    pub is_body: bool,
 }
 
 /// What an operation does on the server.
@@ -274,7 +280,9 @@ impl Command {
                     if let Some(times) = times {
                         times.write_dates(&mut answer);
                     }
-                    print(&listing.page(self, answer, next.is_none()))
+                    // A failure ends the command, so what lists it has to show now.
+                    let is_last = next.is_none() || failures.is_err();
+                    print(&listing.page(self, answer, is_last))
                 }
                 None => print(&lines(&text, "")),
             };
@@ -287,9 +295,14 @@ impl Command {
     }
 
     fn failures(&self, form: Option<&Form>, answer: Option<&Value>) -> Result<(), Error<()>> {
-        let failure = |(statuses, name): &(_, &'static str)| {
-            form.filter(|form| form.statuses == *statuses)?;
-            match answer?.get(name)? {
+        let failure = |own: &Failures| {
+            form.filter(|form| form.statuses == own.statuses)?;
+            let name = own.name;
+            let found = match own.is_body {
+                true => answer?,
+                false => answer?.get(name)?,
+            };
+            match found {
                 Value::Array(items) if items.is_empty() => None,
                 Value::Array(items) => Some(format!("{name} has {}", items.len())),
                 count if *count == 0 => None,
@@ -313,7 +326,12 @@ impl Command {
         let mut marked = self.arguments.iter().filter_map(|argument| {
             let (values, is_when_absent) = argument.harmless?;
             Some(match self.sent(argument, fields) {
-                Some(value) => values.contains(&value.to_string().as_str()),
+                Some(value) => {
+                    let text = value.to_string();
+                    // The contract writes 1.0 as 1.
+                    let whole = text.strip_suffix(".0").unwrap_or(&text);
+                    values.contains(&text.as_str()) || values.contains(&whole)
+                }
                 None => is_when_absent,
             })
         });
@@ -594,7 +612,12 @@ impl Listing {
             return block(&answer, "");
         }
         let found = match command.items {
-            Some(name) => answer.as_object_mut().and_then(|rest| rest.remove(name)),
+            Some(name) => answer.as_object_mut().and_then(|rest| {
+                let items = rest.get_mut(name).map(Value::take);
+                // `remove` would put the last field in its place.
+                rest.retain(|field, _| field != name);
+                items
+            }),
             None => Some(answer.take()),
         };
         let items = match found {

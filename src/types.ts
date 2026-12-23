@@ -142,11 +142,18 @@ export function fieldsOf(type: TypeRef | undefined): Field[] {
 }
 
 /** Whether the compiler has this mark on the property that a field comes from. */
-export function hasMark({ source }: Field, mark: string): boolean {
+export function hasMark({ source }: Pick<Field, "source">, mark: Mark) {
 	return Boolean(source && findMark(source, mark));
 }
 
-export function findMark(source: ModelProperty, mark: string) {
+export type Mark =
+	| "@continuationToken"
+	| "@failureCount"
+	| "@harmlessWhen"
+	| "@pageItems"
+	| "@unixTime";
+
+export function findMark(source: ModelProperty | Scalar, mark: Mark) {
 	return source.decorators.find(({ definition }) => definition?.name === mark);
 }
 
@@ -185,6 +192,8 @@ export class TypeResolver {
 	readonly #program: Program;
 	readonly #metadata: MetadataInfo;
 	readonly #declared = new Map<Type, Map<Visibility, Declared>>();
+	/** The unions that became JSON, which keeps nothing of what is in them. */
+	readonly #untagged = new Set<Type>();
 
 	constructor(program: Program) {
 		this.#program = program;
@@ -267,11 +276,62 @@ export class TypeResolver {
 		}
 		// An explicit body holds its @path or @header properties too, like an item.
 		const annotated = body.isExplicit && body.containsMetadataAnnotations;
-		return this.reference(
-			body.type,
-			annotated ? visibility | Visibility.Item : visibility,
-			place,
+		const form = annotated ? visibility | Visibility.Item : visibility;
+		return body.property
+			? this.property(body.property, form, place)
+			: this.reference(body.type, form, place);
+	}
+
+	/**
+	 * The names in a type that have a mark. It reads the contract and not the Rust type,
+	 * which has lost what is in a union that became JSON.
+	 */
+	marked(type: Type, visibility: Visibility, mark: Mark): string[] {
+		return [...this.#inside(type, visibility)].flatMap((own) =>
+			(own.kind === "ModelProperty" || own.kind === "Scalar") &&
+			findMark(own, mark)
+				? [own.name]
+				: [],
 		);
+	}
+
+	/** The names in a type that have a mark, and that are lost because a union became JSON. */
+	markedInJson(type: Type, visibility: Visibility, mark: Mark): string[] {
+		return [...this.#inside(type, visibility)]
+			.filter((own) => this.#untagged.has(own))
+			.flatMap((union) => this.marked(union, visibility, mark));
+	}
+
+	/** The type and everything in it that this visibility sends or answers. */
+	*#inside(
+		type: Type,
+		visibility: Visibility,
+		seen = new Set<Type>(),
+	): Generator<Type> {
+		if (seen.has(type)) return;
+		seen.add(type);
+		yield type;
+		for (const inner of this.#parts(type, visibility)) {
+			yield* this.#inside(inner, visibility, seen);
+		}
+	}
+
+	#parts(type: Type, visibility: Visibility): Type[] {
+		switch (type.kind) {
+			case "ModelProperty":
+				return [type.type];
+			case "Scalar":
+				return type.baseScalar ? [type.baseScalar] : [];
+			case "Union":
+				return [...type.variants.values()].map((variant) => variant.type);
+			case "Model": {
+				// An item holds more than other values do, such as its @path properties.
+				const fields = this.#properties(type, visibility | Visibility.Item);
+				return type.indexer ? [...fields, type.indexer.value] : fields;
+			}
+			default:
+				return [];
+		}
 	}
 
 	property(
@@ -476,6 +536,7 @@ export class TypeResolver {
 				})),
 			}));
 		}
+		this.#untagged.add(union);
 		reportDiagnostic(this.#program, {
 			code: "untagged-union",
 			format: { name: getTypeName(union) },

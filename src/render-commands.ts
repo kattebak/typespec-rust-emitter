@@ -5,7 +5,7 @@ import { renderTimes, renderTimesModule } from "./render-times.js";
 /** Writes the table that the command line is built from. */
 export function renderCommands(commands: Command[]): string {
 	const times = renderTimesModule(commands.map(({ operation }) => operation));
-	return `use super::cli::{Argument, Choice, Command, Effect, Kind, Place, Times};
+	return `use super::cli::{Argument, Choice, Command, Effect, Failures, Kind, Place, Times};
 use super::{client, http};
 
 pub static COMMANDS: &[Command] = &[
@@ -48,8 +48,8 @@ function renderCommand(command: Command): string {
 			columns: renderList(command.columns),
 			failures: `&[${command.failures
 				.map(
-					({ range, field }) =>
-						`((${range.start}, ${range.end}), ${renderLiteral(field)})`,
+					({ range, name, isBody }) =>
+						`Failures { statuses: (${range.start}, ${range.end}), name: ${renderLiteral(name)}, is_body: ${isBody} }`,
 				)
 				.join(", ")}]`,
 			times: renderTimes(command.operation),

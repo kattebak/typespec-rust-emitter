@@ -1,17 +1,18 @@
 import { getNotToolReason } from "@kattebak/typespec-mcp-emitter";
 import {
 	getDoc,
-	getMaxItems,
-	getMaxLength,
-	getMaxValue,
-	getMinItems,
-	getMinLength,
-	getMinValue,
+	getMaxItemsAsNumeric,
+	getMaxLengthAsNumeric,
+	getMaxValueAsNumeric,
+	getMinItemsAsNumeric,
+	getMinLengthAsNumeric,
+	getMinValueAsNumeric,
 	getSummary,
 	type Interface,
 	isSecret,
 	type ModelProperty,
 	type Namespace,
+	type Numeric,
 	type Program,
 	serializeValueAsJson,
 	type Type,
@@ -21,7 +22,7 @@ import {
 import { getExtensions } from "@typespec/openapi";
 import { reportDiagnostic, stateKeys } from "./lib.js";
 import { claimName, toKebabCase, toSentence } from "./names.js";
-import type { Answer, Operation } from "./operations.js";
+import { type Answer, type Operation, reportMisplaced } from "./operations.js";
 import {
 	baseName,
 	type Field,
@@ -34,8 +35,8 @@ import {
 } from "./types.js";
 
 export interface Range {
-	min?: number;
-	max?: number;
+	min?: Numeric;
+	max?: Numeric;
 }
 
 export type Kind =
@@ -80,8 +81,11 @@ export interface Command {
 	/** The type of the items, when the answer is a list, and the field that holds them. */
 	items?: { field?: string; type: TypeRef };
 	columns: string[];
-	/** The fields that count or list what the server didn't do, each with the statuses of its answer. */
-	failures: { range: Answer["range"]; field: string }[];
+	/**
+	 * What counts or lists what the server didn't do, each with the statuses of its answer.
+	 * It is a field of the body, or the whole body.
+	 */
+	failures: { range: Answer["range"]; name: string; isBody: boolean }[];
 }
 
 /** Arguments the runtime adds to commands itself. */
@@ -128,6 +132,13 @@ function resolveCommand(
 	const { http, effect, request, body } = operation;
 	const target = http.operation;
 	const answers = operation.answers.filter(({ isRefusal }) => !isRefusal);
+	const lost = answers.map(({ misplaced }) => misplaced);
+	for (const [mark, names] of [
+		["@failureCount", lost.flatMap(({ failureCount }) => failureCount)],
+		["@unixTime", lost.flatMap(({ unixTime }) => unixTime)],
+	] as const) {
+		reportMisplaced(program, mark, target, names);
+	}
 	const answer = answers[0]?.body;
 	const answered = fieldsOf(answer);
 	const token = answered.find(isPageToken);
@@ -182,14 +193,17 @@ function resolveCommand(
 	};
 }
 
-/** Like the `scope` of OAuth, one text can hold more of them, with spaces between. */
+/** A list, or one text with spaces between them like the `scope` of OAuth. */
 function resolvePermissions(
 	program: Program,
 	target: TypeSpecOperation,
 	extension = "",
 ): string[] {
 	const found = getExtensions(program, target).get(extension as `x-${string}`);
-	return typeof found === "string" ? found.split(/\s+/).filter(Boolean) : [];
+	return [found ?? []]
+		.flat()
+		.flatMap((text) => String(text).split(/\s+/))
+		.filter(Boolean);
 }
 
 /** A count that can be absent, or that is neither a number nor a list, would hide a failure. */
@@ -197,10 +211,17 @@ function resolveFailures(
 	program: Program,
 	answers: Answer[],
 ): Command["failures"] {
-	return answers.flatMap(({ body, range }) => {
-		const counts = fieldsOf(body).filter((field) =>
-			hasMark(field, "@failureCount"),
-		);
+	return answers.flatMap(({ body, range, failures }) => {
+		const counts = fieldsOf(body)
+			.filter((field) => hasMark(field, "@failureCount"))
+			.map((field) => ({ ...field, isBody: false }));
+		if (body && failures) {
+			const { name, optional } = failures;
+			counts.push({
+				...{ name, type: body, optional, source: failures },
+				isBody: true,
+			});
+		}
 		for (const { name, type, optional, source } of counts) {
 			const { kind } = resolveKind(program, type, source);
 			const isCount = kind === "Integer" || type.kind === "list";
@@ -212,7 +233,7 @@ function resolveFailures(
 				});
 			}
 		}
-		return counts.map(({ name }) => ({ range, field: name }));
+		return counts.map(({ name, isBody }) => ({ range, name, isBody }));
 	});
 }
 
@@ -264,8 +285,8 @@ function resolveArgument(
 		isRequired: !field.optional && fallback === undefined,
 		items: isList
 			? {
-					min: limit(program, getMinItems, source),
-					max: limit(program, getMaxItems, source),
+					min: limit(program, getMinItemsAsNumeric, source),
+					max: limit(program, getMaxItemsAsNumeric, source),
 				}
 			: undefined,
 		fallback,
@@ -286,17 +307,54 @@ function resolveHarmless(
 ): Argument["harmless"] {
 	const mark = findMark(source, "@harmlessWhen");
 	if (!mark) return undefined;
-	const { defaultValue, type } = source;
+	const { defaultValue } = source;
 	const values = mark.args.map(({ value }) =>
-		JSON.stringify(serializeValueAsJson(program, value as Value, type)),
+		toJson(program, value as Value, source),
 	);
-	const absent =
-		defaultValue &&
-		JSON.stringify(serializeValueAsJson(program, defaultValue, type));
+	const absent = defaultValue && toJson(program, defaultValue, source);
 	return {
 		values,
 		isWhenAbsent: !isPatch && absent !== undefined && values.includes(absent),
 	};
+}
+
+/**
+ * A value as JSON, with every digit of a number. The compiler gives `null` for a number that
+ * JavaScript can't hold, and `null` is a value of its own.
+ */
+function toJson(program: Program, value: Value, source: ModelProperty): string {
+	const json = serializeValueAsJson(program, value, source);
+	if (value.valueKind === "NumericValue" && typeof json !== "string") {
+		return value.value.toString();
+	}
+	if (json === undefined || !isExact(value)) {
+		reportDiagnostic(program, {
+			code: "unsupported-type",
+			format: { type: `A value of "${source.name}" that JSON can't hold` },
+			target: source,
+		});
+	}
+	return JSON.stringify(json ?? null);
+}
+
+/** Whether JavaScript can hold every number in a list or a structure. */
+function isExact(value: Value): boolean {
+	switch (value.valueKind) {
+		case "ArrayValue":
+			return value.values.every(isExactInside);
+		case "ObjectValue":
+			return [...value.properties.values()].every((own) =>
+				isExactInside(own.value),
+			);
+		default:
+			return true;
+	}
+}
+
+function isExactInside(value: Value): boolean {
+	return value.valueKind === "NumericValue"
+		? value.value.asNumber() !== null
+		: isExact(value);
 }
 
 /** A default as the text of an argument, because the server wants the field anyway. */
@@ -305,11 +363,12 @@ function resolveFallback(
 	source: ModelProperty,
 	kind: Kind,
 ): string | undefined {
-	const { defaultValue, type } = source;
+	const { defaultValue } = source;
 	if (!defaultValue) return undefined;
-	const value = serializeValueAsJson(program, defaultValue, type);
-	if (kind.kind === "Json") return JSON.stringify(value);
-	return value === null ? undefined : String(value);
+	const json = toJson(program, defaultValue, source);
+	if (kind.kind === "Json") return json;
+	if (json === "null") return undefined;
+	return json.startsWith('"') ? JSON.parse(json) : json;
 }
 
 function resolveKind(
@@ -327,15 +386,15 @@ function resolveKind(
 		if (source && isSecretText(program, source)) return { kind: "Secret" };
 		return {
 			kind: "Text",
-			min: limit(program, getMinLength, source),
-			max: limit(program, getMaxLength, source),
+			min: limit(program, getMinLengthAsNumeric, source),
+			max: limit(program, getMaxLengthAsNumeric, source),
 		};
 	}
 	if (!name || !isNumber(type)) return { kind: "Json" };
 	return {
 		kind: name.startsWith("f") ? "Float" : "Integer",
-		min: limit(program, getMinValue, source),
-		max: limit(program, getMaxValue, source),
+		min: limit(program, getMinValueAsNumeric, source),
+		max: limit(program, getMaxValueAsNumeric, source),
 	};
 }
 
@@ -346,9 +405,9 @@ function isSecretText(program: Program, source: ModelProperty): boolean {
 /** The limit on a property, or else on its type or a type below that one. */
 function limit(
 	program: Program,
-	get: (program: Program, target: Type) => number | undefined,
+	get: (program: Program, target: Type) => Numeric | undefined,
 	type: Type | undefined,
-): number | undefined {
+): Numeric | undefined {
 	if (!type) return undefined;
 	const own = get(program, type);
 	if (own !== undefined) return own;

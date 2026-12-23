@@ -24,7 +24,11 @@ extern dec notCommand(
  * sends nothing. A command asks first unless every such field has one of them. A field that
  * isn't there counts as its default, and without a default the command asks.
  */
-extern dec harmlessWhen(target: ModelProperty, ...values: valueof unknown[]);
+// With `numeric` in it, the compiler also takes a number that JavaScript can't hold.
+extern dec harmlessWhen(
+  target: ModelProperty,
+  ...values: valueof (unknown | numeric)[]
+);
 
 /**
  * A number that is a time since 1970, which a person sees as a date. `zero` is the word for

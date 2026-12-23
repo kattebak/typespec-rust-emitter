@@ -637,6 +637,63 @@ fn a_list_of_what_failed_ends_with_1_after_the_answer() {
 }
 
 #[test]
+fn a_whole_answer_can_be_a_list_of_what_failed_or_a_time() {
+    let groom = ["pets", "groom"];
+    let server = Server::new(&[("200 OK", "[]"), ("200 OK", r#"["Al"]"#)]);
+    let outcome = run(EXAMPLE, &server.address, &groom, "");
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (0, ""));
+    let outcome = run(EXAMPLE, &server.address, &groom, "");
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (1, "Al\n"));
+    let reason = "Not everything was done: scared has 1\n";
+    assert_eq!(outcome.stderr, reason);
+    server.requests();
+
+    let server = Server::new(&[("200 OK", "1766484000"), ("200 OK", "1766484000")]);
+    let closing = ["pets", "closing"];
+    let outcome = run(EXAMPLE, &server.address, &closing, "");
+    assert_eq!(outcome.stdout, "2025-12-23T10:00:00Z\n");
+    let json = [&closing[..], &["--json"]].concat();
+    let outcome = run(EXAMPLE, &server.address, &json, "");
+    assert_eq!(outcome.stdout, "1766484000\n");
+    server.requests();
+}
+
+#[test]
+fn a_page_with_failures_is_the_last_and_shows_them() {
+    let server = Server::new(&[
+        ("200 OK", r#"{"items":["1"],"unread":[],"next":"2"}"#),
+        ("200 OK", r#"{"items":["2"],"unread":["3","4"],"next":"3"}"#),
+    ]);
+    let outcome = run(EXAMPLE, &server.address, &["pets", "checkups"], "");
+    assert_eq!(outcome.code, 1);
+    assert_eq!(outcome.stdout, "1\n2\n\nunread:\n  - 3\n  - 4\nnext: 3\n");
+    assert_eq!(outcome.stderr, "Not everything was done: unread has 2\n");
+    server.requests();
+}
+
+#[test]
+fn a_number_is_harmless_only_when_every_digit_is_that_of_the_contract() {
+    for (arguments, is_harmless) in [
+        (&["--force", "0"][..], true),
+        (&["--force", "0.0"], true),
+        (&["--force", "0.5"], false),
+        (&["--budget", "9007199254740993"], true),
+        (&["--budget", "9007199254740992"], false),
+    ] {
+        let all = [&["pets", "groom"], arguments].concat();
+        if is_harmless {
+            let server = Server::new(&[("200 OK", "[]")]);
+            let outcome = run(EXAMPLE, &server.address, &all, "");
+            assert_eq!(outcome.code, 0, "{all:?}: {}", outcome.stderr);
+            server.requests();
+        } else {
+            let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, "");
+            assert_eq!(outcome.code, 2, "{all:?}: {}", outcome.stderr);
+        }
+    }
+}
+
+#[test]
 fn help_names_every_permission() {
     let help = run(EXAMPLE, "", &["pets", "travel", "--help"], "").stdout;
     let sentence = "Needs the permissions pets:read, pets:write and pets:move.";

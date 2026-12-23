@@ -189,6 +189,13 @@ model Trip {
   @harmlessWhen(false) forGood?: boolean = false;
 }
 
+model Checkup {
+  ...Page<string>;
+  @failureCount unread: string[];
+}
+
+scalar Stamp extends int64;
+
 model Travelled {
   moved: string[];
   @failureCount left: string[];
@@ -236,6 +243,21 @@ interface Pets {
   @post
   @route("/door")
   door(): OkResponse;
+  @get @route("/checkups") checkups(
+    @query @continuationToken after?: string,
+  ): Checkup;
+  @get @route("/closing") closing(): {
+    @header contentType: "application/json";
+    @body @unixTime("seconds") closesAt: Stamp;
+  };
+  @post
+  @route("/groom")
+  groom(
+    @query @harmlessWhen(0) force?: float64 = 0,
+    @query @harmlessWhen(9007199254740993) budget?: int64 = 9007199254740993,
+  ): {
+    @body @failureCount scared: string[];
+  };
   @post
   @route("/feed")
   feed(): Fed | Queued;

@@ -1,12 +1,20 @@
 import { STATUS_CODES } from "node:http";
 import { getToolEffect } from "@kattebak/typespec-mcp-emitter";
-import { getDoc, isErrorModel, type Program } from "@typespec/compiler";
+import {
+	getDoc,
+	isErrorModel,
+	type ModelProperty,
+	type Program,
+	type Type,
+} from "@typespec/compiler";
 import {
 	getAllHttpServices,
 	type HttpOperation,
 	type HttpOperationParameter,
 	type HttpOperationResponse,
+	type HttpPayloadBody,
 	resolveRequestVisibility,
+	Visibility,
 } from "@typespec/http";
 import { resolveOperationId } from "@typespec/openapi";
 import { reportDiagnostic } from "./lib.js";
@@ -36,6 +44,10 @@ export interface Answer extends Payload {
 	range: { start: number; end: number };
 	name: string;
 	isRefusal: boolean;
+	/** The @body property, when it has a @failureCount itself. */
+	failures?: ModelProperty;
+	/** What has a mark in a place where a command can't use it. */
+	misplaced: { failureCount: string[]; unixTime: string[] };
 }
 
 /** What an operation does on the server. `Destroy` can be impossible to undo. */
@@ -97,7 +109,14 @@ function resolveOperation(
 
 	const { body } = http.parameters;
 	const type = resolver.body(body, visibility, { owner, member: "Body" });
-	const effect = resolveEffect(program, http, fields, type);
+	const effect = resolveEffect(
+		program,
+		resolver,
+		http,
+		visibility,
+		fields,
+		type,
+	);
 	const taken = new Set(fields.map((field) => field.name));
 	const field = claimName("body", taken, "Value");
 	if (type) {
@@ -137,47 +156,59 @@ function resolveOperation(
  */
 function resolveEffect(
 	program: Program,
+	resolver: TypeResolver,
 	{ operation, verb, parameters }: HttpOperation,
+	visibility: Visibility,
 	fields: Field[],
 	body: TypeRef | undefined,
 ): Effect {
-	const top = [...fields, ...fieldsOf(body)];
-	const inside = top.flatMap(({ type }) => harmlessInside(type));
-	// A body that isn't a struct is one value.
-	if (body && fieldsOf(body).length === 0) inside.push(...harmlessInside(body));
-	const property = parameters.body?.property;
-	if (property && findMark(property, "@harmlessWhen")) {
-		inside.push(property.name);
-	}
-	for (const name of new Set(inside)) {
-		reportDiagnostic(program, {
-			code: "misplaced-harmless-when",
-			format: { name, operation: operation.name },
-			target: operation,
-		});
-	}
-	if (top.some((field) => hasMark(field, "@harmlessWhen"))) return "Destroy";
+	const known = [...fields, ...fieldsOf(body)];
+	// The body itself, and the content type that comes from it, are no fields.
+	const others = [
+		...parameters.parameters.map(({ param }) => param),
+		...(parameters.body?.property ? [parameters.body.property] : []),
+	].filter((property) => fields.every(({ source }) => source !== property));
+	const lost = [
+		...others
+			.filter((property) => findMark(property, "@harmlessWhen"))
+			.map(({ name }) => name),
+		...insideOf(known, parameters.body, body).flatMap((type) =>
+			resolver.marked(type, visibility, "@harmlessWhen"),
+		),
+	];
+	reportMisplaced(program, "@harmlessWhen", operation, lost);
+	if (known.some((field) => hasMark(field, "@harmlessWhen"))) return "Destroy";
 	const isGet = verb === "get" || verb === "head";
 	return getToolEffect(program, operation) ?? (isGet ? "Read" : "Destroy");
 }
 
-/** The fields anywhere in a type that have a @harmlessWhen. */
-function harmlessInside(
-	type: TypeRef,
-	seen = new Set<Declaration>(),
-): string[] {
-	if (type.kind === "builtin") return [];
-	if (type.kind !== "declared") return harmlessInside(type.of, seen);
-	const { declaration } = type;
-	if (seen.has(declaration)) return [];
-	seen.add(declaration);
-	const { shape } = declaration;
-	const own = fieldsOf(type).filter((field) => hasMark(field, "@harmlessWhen"));
-	const inner = shape.kind === "union" ? shape.variants : fieldsOf(type);
-	return [
-		...own.map(({ name }) => name),
-		...inner.flatMap((part) => harmlessInside(part.type, seen)),
-	];
+/** What is in the fields a command knows, or in a body that isn't a struct of fields. */
+function insideOf(
+	known: Field[],
+	payload: HttpPayloadBody | undefined,
+	body: TypeRef | undefined,
+): Type[] {
+	const types = known.flatMap(({ source }) => (source ? [source.type] : []));
+	return payload && fieldsOf(body).length === 0
+		? [...types, payload.type]
+		: types;
+}
+
+/** A mark that a command can't find would be lost without a word. */
+export function reportMisplaced(
+	program: Program,
+	mark: "@failureCount" | "@harmlessWhen" | "@unixTime",
+	operation: HttpOperation["operation"],
+	names: string[],
+): void {
+	for (const name of new Set(names)) {
+		reportDiagnostic(program, {
+			code: "misplaced-mark",
+			messageId: mark,
+			format: { name, operation: operation.name },
+			target: operation,
+		});
+	}
 }
 
 function resolveParameter(
@@ -243,6 +274,17 @@ function resolveAnswer(
 			target: type,
 		});
 	}
+	const failureCount = responses.flatMap(({ body, headers = {} }) => [
+		...Object.values(headers)
+			.filter((header) => findMark(header, "@failureCount"))
+			.map(({ name }) => name),
+		...insideOf(fieldsOf(payload.body), body, payload.body).flatMap((type) =>
+			resolver.marked(type, Visibility.Read, "@failureCount"),
+		),
+	]);
+	const unixTime = responses.flatMap(({ body }) =>
+		body ? resolver.markedInJson(body.type, Visibility.Read, "@unixTime") : [],
+	);
 	const isRefusal =
 		statusCodes === "*"
 			? isErrorModel(program, type)
@@ -257,6 +299,10 @@ function resolveAnswer(
 		range: statusRange(statusCodes, isRefusal),
 		name: statusName(statusCodes),
 		isRefusal,
+		failures: responses
+			.flatMap(({ body }) => body?.property ?? [])
+			.find((property) => findMark(property, "@failureCount")),
+		misplaced: { failureCount, unixTime },
 	};
 }
 

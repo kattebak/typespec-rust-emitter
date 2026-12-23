@@ -41,10 +41,12 @@ export const $lib = createTypeSpecLibrary({
 			severity: "error",
 			messages: { default: "A @notCommand needs a reason." },
 		},
-		"misplaced-harmless-when": {
+		"misplaced-mark": {
 			severity: "error",
 			messages: {
-				default: paramMessage`"${"name"}" has a @harmlessWhen, but ${"operation"} has it inside another value. Only a parameter or a field of the body itself can have one.`,
+				"@harmlessWhen": paramMessage`"${"name"}" has a @harmlessWhen, but ${"operation"} has it inside another value. Only a parameter or a field of the body itself can have one.`,
+				"@failureCount": paramMessage`"${"name"}" has a @failureCount, but ${"operation"} answers it inside another value. Only the body of an answer or a field of the body itself can have one.`,
+				"@unixTime": paramMessage`"${"name"}" has a @unixTime, but ${"operation"} answers it in a union that nothing tells apart, so a person would see the number.`,
 			},
 		},
 		"invalid-unix-time": {
