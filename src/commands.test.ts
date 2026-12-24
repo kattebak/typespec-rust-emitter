@@ -130,6 +130,44 @@ test("a count of failures is found in every answer that has one", async () => {
 	);
 });
 
+test("a value that says it failed is found in a field and in what tells variants apart", async () => {
+	const { commands, codes } = await resolve(`
+		model Tested { @failsWhen(false) read: boolean; @failsWhen(false) send?: boolean; }
+		model Passed { state: "Passed"; }
+		model Failed { @failsWhen("Failed") state: "Failed"; fix: string; }
+		/** x */ @route("/a") @post op check(): Tested;
+		/** x */ @route("/b") @post op weigh(): Passed | Failed;
+		/** x */ @route("/c") @post op rate(): { @failsWhen("Low", "None") level: "High" | "Low" | "None"; @failsWhen(2) code: int32; };
+		enum Health { Fit, Ill: "ill" }
+		/** x */ @route("/d") op ask(): { @failsWhen(Health.Ill) health: Health; };
+	`);
+	assert.deepEqual(codes, []);
+	assert.deepEqual(
+		commands.map(({ operation, failures }) => [
+			operation.id,
+			failures.map(({ name, values }) => [name, ...values]),
+		]),
+		[
+			[
+				"check",
+				[
+					["read", "false"],
+					["send", "false"],
+				],
+			],
+			["weigh", [["state", '"Failed"']]],
+			[
+				"rate",
+				[
+					["level", '"Low"', '"None"'],
+					["code", "2"],
+				],
+			],
+			["ask", [["health", '"ill"']]],
+		],
+	);
+});
+
 test("a mark that can't be right stops the build", async () => {
 	const list = "op listPets(): { pets: { name: string; }[]; };";
 	for (const [code, expected] of [
@@ -162,6 +200,22 @@ test("a mark that can't be right stops the build", async () => {
 		[
 			"/** x */ @post op move(): { @body @failureCount failed: { a: string }; };",
 			"invalid-failure-count",
+		],
+		[
+			'/** x */ @post op check(): { @failsWhen("false") works: boolean; };',
+			"invalid-fails-when",
+		],
+		[
+			"/** x */ @post op check(): { @failsWhen(null) state: string | null; };",
+			"invalid-argument",
+		],
+		[
+			"/** x */ @post op check(): { @failsWhen(#[1]) codes: int32[]; };",
+			"invalid-argument",
+		],
+		[
+			'/** x */ @post op check(): { @failsWhen("Faild") state: "Passed" | "Failed"; };',
+			"invalid-fails-when",
 		],
 		[
 			'/** x */ op read(): { @body @unixTime("seconds") at: string; };',
@@ -381,9 +435,14 @@ test("a count of failures or a time that a command can't find is refused", async
 		'{ @header @failureCount contentType: "application/json"; @body text: string[] }',
 		"{ @statusCode _: 201; @body a: Plain } | { @statusCode @failureCount status: 201; @body a: Plain }",
 		"{ @harmlessWhen(false) permanent: boolean }",
+		"{ result: Tested }",
+		"{ @body all: Tested[] }",
+		'{ @body one: { kind: "a", ...Tested } | { kind: "b" } }',
+		'{ @body one: { kind: "a", inner: Tested } | { kind: "b" } }',
 	]) {
 		const { codes } = await resolve(`
 			model Counts { @failureCount failed: int32; }
+			model Tested { @failsWhen(false) works: boolean; }
 			model Timed { @unixTime("seconds") at: int64; }
 			@unixTime("seconds") scalar Moment extends int64;
 			model Plain { a: string; }

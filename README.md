@@ -99,7 +99,7 @@ It asks unless every field with the mark has a value from its mark, also when th
 
 With `@needsPerson` next to it, as in `@harmlessWhen(false) @needsPerson permanent?: boolean = false;`, only a person can confirm any other value, or a missing field that isn't harmless. The command then asks in a terminal, also with `--yes`, and refuses without one. The help says so.
 
-**Exit codes.** 0 only for an answer that the contract has, 2 for wrong use, and 1 for anything else, also when a `@failureCount` says that a part wasn't done. A page with such failures is the last one, and shows them. A program that stops reading early, such as `head`, is no error for a command that reads. After a change it is, so that a lost result shows.
+**Exit codes.** 0 only for an answer that the contract has, 2 for wrong use, and 1 for anything else, also when a `@failureCount` says that a part wasn't done or a `@failsWhen` that it failed. A page with such failures is the last one, and shows them. A program that stops reading early, such as `head`, is no error for a command that reads. After a change it is, so that a lost result shows.
 
 ### Marks in the contract
 
@@ -118,18 +118,19 @@ using TypeSpec.OpenAPI;
 op listMailboxes(): MailboxList;
 ```
 
-| Mark                                 | Effect                                                                                                                                                                                                                              |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@commandName("a b")`                | Replaces the derived name.                                                                                                                                                                                                          |
-| `@commandColumns("a", "b")`          | Prints the items of a list as a table of these fields.                                                                                                                                                                              |
-| `@toolEffect(ToolEffect...)`         | `Read` and `Change` run at once, and `Destroy` asks first. Without a mark, a `GET` or a `HEAD` counts as `Read` and the rest as `Destroy`. An operation that sends mail needs `Destroy` too, because nobody can take it back.       |
-| `@harmlessWhen(value, ...)`          | On a parameter or a field of the body: the values with which the operation erases or sends nothing. See above. With this mark an operation counts as `Destroy`, whatever its `@toolEffect` is.                                      |
-| `@needsPerson`                       | Next to a `@harmlessWhen`: only a person in a terminal can confirm another value, and `--yes` doesn't count. See above.                                                                                                             |
-| `@unixTime("milliseconds", "never")` | On a number, or a scalar that is one: it is a time since 1970, in `"seconds"` or `"milliseconds"`. The second value is optional. It is the word for 0, where that isn't a time.                                                     |
-| `@failureCount`                      | On the body of an answer, or a field of it, that counts or lists what the server didn't do. The command prints the answer, and ends with 1 unless that is 0 or empty. It has to be a whole number or a list, and can't be optional. |
-| `@notCommand("reason")`              | Leaves the operation out of the commands, or every operation of an interface or a namespace. An interface that extends one with the mark has it too. The client keeps it, and so do other generators.                               |
-| `@notTool("reason")`                 | The same, for the tools of typespec-mcp-emitter as well.                                                                                                                                                                            |
-| An OpenAPI extension                 | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds. More of them are a list, or have a space between, as in the `scope` of OAuth.                                  |
+| Mark                                 | Effect                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@commandName("a b")`                | Replaces the derived name.                                                                                                                                                                                                                                                                                        |
+| `@commandColumns("a", "b")`          | Prints the items of a list as a table of these fields.                                                                                                                                                                                                                                                            |
+| `@toolEffect(ToolEffect...)`         | `Read` and `Change` run at once, and `Destroy` asks first. Without a mark, a `GET` or a `HEAD` counts as `Read` and the rest as `Destroy`. An operation that sends mail needs `Destroy` too, because nobody can take it back.                                                                                     |
+| `@harmlessWhen(value, ...)`          | On a parameter or a field of the body: the values with which the operation erases or sends nothing. See above. With this mark an operation counts as `Destroy`, whatever its `@toolEffect` is.                                                                                                                    |
+| `@needsPerson`                       | Next to a `@harmlessWhen`: only a person in a terminal can confirm another value, and `--yes` doesn't count. See above.                                                                                                                                                                                           |
+| `@unixTime("milliseconds", "never")` | On a number, or a scalar that is one: it is a time since 1970, in `"seconds"` or `"milliseconds"`. The second value is optional. It is the word for 0, where that isn't a time.                                                                                                                                   |
+| `@failureCount`                      | On the body of an answer, or a field of it, that counts or lists what the server didn't do. The command prints the answer, and ends with 1 unless that is 0 or empty. It has to be a whole number or a list, and can't be optional.                                                                               |
+| `@failsWhen(value, ...)`             | On a field of the body of an answer: the values that say that it failed, such as `false` for a connection that was tested. The command prints the answer and ends with 1, as with `@failureCount`. A field that isn't there is no failure. In an answer with variants it goes on the field that tells them apart. |
+| `@notCommand("reason")`              | Leaves the operation out of the commands, or every operation of an interface or a namespace. An interface that extends one with the mark has it too. The client keeps it, and so do other generators.                                                                                                             |
+| `@notTool("reason")`                 | The same, for the tools of typespec-mcp-emitter as well.                                                                                                                                                                                                                                                          |
+| An OpenAPI extension                 | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds. More of them are a list, or have a space between, as in the `scope` of OAuth.                                                                                                                |
 
 All of them are optional. `@toolEffect` and `@notTool` are those of [typespec-mcp-emitter](https://github.com/kattebak/typespec-mcp-emitter).
 
@@ -191,20 +192,21 @@ A field the contract doesn't have is skipped. A known kind with a missing field 
 
 ## Diagnostics
 
-| Code                       | Severity | Cause                                                                                                         |
-| -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
-| `duplicate-command-name`   | error    | Two operations would be the same command. Give one of them a `@commandName`.                                  |
-| `duplicate-type-name`      | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                                   |
-| `invalid-command-name`     | error    | A `@commandName` isn't lowercase words with one space between them.                                           |
-| `empty-not-command-reason` | error    | A `@notCommand` has no reason.                                                                                |
-| `invalid-failure-count`    | error    | Something with `@failureCount` is optional, or is neither a whole number nor a list.                          |
-| `invalid-unix-time`        | error    | Something with `@unixTime` isn't a number in JSON.                                                            |
-| `misplaced-mark`           | error    | A command reaches a `@harmlessWhen`, `@needsPerson`, `@failureCount` or `@unixTime` it cannot use. See below. |
-| `unknown-command-column`   | error    | The items of the answer don't have a field from `@commandColumns`, or there is no list.                       |
-| `unsupported-type`         | error    | The emitter can't write a type that is right for every value. See below.                                      |
-| `untagged-union`           | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`.                |
+| Code                       | Severity | Cause                                                                                                                       |
+| -------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `duplicate-command-name`   | error    | Two operations would be the same command. Give one of them a `@commandName`.                                                |
+| `duplicate-type-name`      | error    | Two types would get the same Rust name. Give one of them a `@friendlyName`.                                                 |
+| `invalid-command-name`     | error    | A `@commandName` isn't lowercase words with one space between them.                                                         |
+| `empty-not-command-reason` | error    | A `@notCommand` has no reason.                                                                                              |
+| `invalid-failure-count`    | error    | Something with `@failureCount` is optional, or is neither a whole number nor a list.                                        |
+| `invalid-fails-when`       | error    | A field can't have a value of its `@failsWhen`.                                                                             |
+| `invalid-unix-time`        | error    | Something with `@unixTime` isn't a number in JSON.                                                                          |
+| `misplaced-mark`           | error    | A command reaches a `@harmlessWhen`, `@needsPerson`, `@failureCount`, `@failsWhen` or `@unixTime` it cannot use. See below. |
+| `unknown-command-column`   | error    | The items of the answer don't have a field from `@commandColumns`, or there is no list.                                     |
+| `unsupported-type`         | error    | The emitter can't write a type that is right for every value. See below.                                                    |
+| `untagged-union`           | warning  | Not exactly one field tells the variants of a union apart, so the type is `serde_json::Value`.                              |
 
-No mark gets lost without a word. The emitter compares every mark that a command can reach in the contract with the marks the command uses, and one that is left over is `misplaced-mark`. A `@harmlessWhen` has to be on a parameter or a field of the body itself. A `@needsPerson` has to be next to one. A `@failureCount` has to be on the body of an answer or a field of it. A `@unixTime` can be anywhere in an answer, but not in a union that became JSON. A field that replaces one of a base model needs the mark itself. The marks of an operation that isn't a command don't count, and neither does a `@failureCount` in a refusal or a `@unixTime` in a request.
+No mark gets lost without a word. The emitter compares every mark that a command can reach in the contract with the marks the command uses, and one that is left over is `misplaced-mark`. A `@harmlessWhen` has to be on a parameter or a field of the body itself. A `@needsPerson` has to be next to one. A `@failureCount` has to be on the body of an answer or a field of it. A `@failsWhen` has to be on a field of the body of an answer, or on the one that tells its variants apart. A `@unixTime` can be anywhere in an answer, but not in a union that became JSON. A field that replaces one of a base model needs the mark itself. The marks of an operation that isn't a command don't count, and neither does a `@failureCount` or a `@failsWhen` in a refusal or a `@unixTime` in a request.
 
 These are `unsupported-type`:
 
@@ -217,6 +219,10 @@ These are `unsupported-type`:
 - Tuples.
 - A cookie, a parameter that is a structure, and a path parameter that is optional, a list or keeps its slashes.
 - Two answers with one status and different types, an answer that can lack its body, and a body in the answer to a `HEAD`.
+
+## From 0.4.0 to 0.5.0
+
+`cli::Failures` has a new field, `values`, for who builds one by hand.
 
 ## From 0.3.0 to 0.4.0
 

@@ -56,8 +56,8 @@ function renderCommand(command: Command): string {
 			heads: renderList(command.columns.map(toHead)),
 			failures: `&[${command.failures
 				.map(
-					({ range, name, isBody }) =>
-						`Failures { statuses: (${range.start}, ${range.end}), name: ${renderLiteral(name)}, is_body: ${isBody} }`,
+					({ range, name, isBody, values }) =>
+						`Failures { statuses: (${range.start}, ${range.end}), name: ${renderLiteral(name)}, is_body: ${isBody}, values: ${renderList(values)} }`,
 				)
 				.join(", ")}]`,
 			times: renderTimes(command.operation),

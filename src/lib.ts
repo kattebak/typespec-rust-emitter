@@ -37,6 +37,12 @@ export const $lib = createTypeSpecLibrary({
 				default: paramMessage`"${"name"}" has a @failureCount, so it has to be a whole number or a list that every answer has.`,
 			},
 		},
+		"invalid-fails-when": {
+			severity: "error",
+			messages: {
+				default: paramMessage`"${"name"}" can't have the value ${"value"} of its @failsWhen, so that would never fail.`,
+			},
+		},
 		"empty-not-command-reason": {
 			severity: "error",
 			messages: { default: "A @notCommand needs a reason." },
@@ -47,6 +53,7 @@ export const $lib = createTypeSpecLibrary({
 				"@harmlessWhen": paramMessage`"${"name"}" has a @harmlessWhen, but the command of ${"operation"} can't find it there. Only a parameter or a field of the body itself can have one.`,
 				"@needsPerson": paramMessage`"${"name"}" has a @needsPerson that the command of ${"operation"} can't use. It has to be next to a @harmlessWhen that the command finds.`,
 				"@failureCount": paramMessage`"${"name"}" has a @failureCount, but the command of ${"operation"} can't find it there. Only the body of an answer or a field of the body itself can have one.`,
+				"@failsWhen": paramMessage`"${"name"}" has a @failsWhen, but the command of ${"operation"} can't find it there. Only a field of the body of an answer can have one, or the field that tells its variants apart.`,
 				"@unixTime": paramMessage`"${"name"}" has a @unixTime, but the command of ${"operation"} can't find it there, so a person wouldn't see a date. It can't be in a union that nothing tells apart.`,
 			},
 		},

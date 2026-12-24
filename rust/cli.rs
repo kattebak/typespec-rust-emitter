@@ -35,12 +35,14 @@ pub struct Command {
     pub times: &'static [((u16, u16), &'static Times)],
 }
 
-/// What counts or lists what the server didn't do, in the answers with these statuses.
+/// What says that the server failed or didn't do a part, in the answers with these statuses.
 pub struct Failures {
     pub statuses: (u16, u16),
     pub name: &'static str,
     /// Whether it is the whole body, and not a field of it.
     pub is_body: bool,
+    /// The values, as JSON, that are a failure. Without any it counts or lists them.
+    pub values: &'static [&'static str],
 }
 
 /// What an operation does on the server.
@@ -329,6 +331,9 @@ impl Command {
                 false => answer?.get(name)?,
             };
             match found {
+                value if !own.values.is_empty() => {
+                    is_one_of(value, own.values).then(|| format!("{name} is {}", shown(value)))
+                }
                 Value::Array(items) if items.is_empty() => None,
                 Value::Array(items) => Some(format!("{name} has {}", items.len())),
                 count if *count == 0 => None,
@@ -364,10 +369,7 @@ impl Command {
         let Some(value) = self.sent(argument, fields) else {
             return Some(is_when_absent);
         };
-        let text = value.to_string();
-        // The contract writes 1.0 as 1.
-        let whole = text.strip_suffix(".0").unwrap_or(&text);
-        Some(values.contains(&text.as_str()) || values.contains(&whole))
+        Some(is_one_of(value, values))
     }
 
     /// The arguments that make this request one that only a person can confirm.
@@ -471,6 +473,13 @@ impl Command {
             _ => Err(Error::Invalid("Nothing was sent.".to_owned())),
         }
     }
+}
+
+/// Whether a value is one of these from the contract, which writes 1.0 as 1.
+fn is_one_of(value: &Value, values: &[&str]) -> bool {
+    let text = value.to_string();
+    let whole = text.strip_suffix(".0").unwrap_or(&text);
+    values.contains(&text.as_str()) || values.contains(&whole)
 }
 
 impl Argument {
