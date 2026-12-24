@@ -59,6 +59,6 @@ extern dec failureCount(target: ModelProperty);
  */
 extern dec failsWhen(
   target: ModelProperty,
-  value: valueof unknown | numeric,
-  ...others: valueof (unknown | numeric)[]
+  value: valueof string | boolean | numeric | EnumMember,
+  ...others: valueof (string | boolean | numeric | EnumMember)[]
 );

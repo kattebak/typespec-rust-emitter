@@ -153,6 +153,7 @@ model Checked {
   @failsWhen(false) canWalk: boolean;
   walkError?: string;
   @failsWhen(false) canSwim?: boolean;
+  @failsWhen(0, 1.5) speed?: float64;
 }
 
 model Fit {

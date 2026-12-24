@@ -859,6 +859,20 @@ fn an_answer_that_says_it_failed_shows_why_and_ends_with_an_error() {
             "canWalk: true\ncanSwim: false\n",
             "Not everything was done: canSwim is false\n",
         ),
+        (
+            "check",
+            r#"{"canWalk":true,"speed":0.0}"#,
+            1,
+            "canWalk: true\nspeed: 0.0\n",
+            "Not everything was done: speed is 0.0\n",
+        ),
+        (
+            "check",
+            r#"{"canWalk":true,"speed":1.0}"#,
+            0,
+            "canWalk: true\nspeed: 1.0\n",
+            "",
+        ),
         ("health", r#"{"state":"Fit"}"#, 0, "state: Fit\n", ""),
         (
             "health",

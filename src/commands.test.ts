@@ -206,6 +206,14 @@ test("a mark that can't be right stops the build", async () => {
 			"invalid-fails-when",
 		],
 		[
+			"/** x */ @post op check(): { @failsWhen(null) state: string | null; };",
+			"invalid-argument",
+		],
+		[
+			"/** x */ @post op check(): { @failsWhen(#[1]) codes: int32[]; };",
+			"invalid-argument",
+		],
+		[
 			'/** x */ @post op check(): { @failsWhen("Faild") state: "Passed" | "Failed"; };',
 			"invalid-fails-when",
 		],
