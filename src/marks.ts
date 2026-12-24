@@ -15,11 +15,19 @@ import {
 import type { Command } from "./commands.js";
 import { reportDiagnostic } from "./lib.js";
 import type { Contract, Operation } from "./operations.js";
-import { type Field, fieldsOf, placeOf, type TypeRef } from "./types.js";
+import {
+	type Field,
+	fieldsOf,
+	placeOf,
+	type TypeRef,
+	variantFieldsOf,
+} from "./types.js";
 
 /** The marks that decide what a command asks. */
 const ASKING = ["@harmlessWhen", "@needsPerson"] as const;
-const MARKS = ["@failureCount", ...ASKING, "@unixTime"] as const;
+/** The marks that decide whether an answer is a failure. */
+const FAILING = ["@failureCount", "@failsWhen"] as const;
+const MARKS = [...FAILING, ...ASKING, "@unixTime"] as const;
 
 interface Marked {
 	mark: (typeof MARKS)[number];
@@ -54,7 +62,9 @@ export function checkMarks(
 	// A model can be in a request and in an answer, and a mark is about only one of them.
 	const isAbout = [
 		...all.flatMap(({ sent }) => ASKING.flatMap((mark) => only(sent, mark))),
-		...all.flatMap(({ answered }) => only(answered, "@failureCount")),
+		...all.flatMap(({ answered }) =>
+			FAILING.flatMap((mark) => only(answered, mark)),
+		),
 	];
 	const elsewhere = new Set(isAbout.map(({ place }) => place));
 	for (const command of commands) {
@@ -72,30 +82,38 @@ export function checkMarks(
 				),
 			),
 		]);
-		const failures = placesOf(
-			"@failureCount",
-			command.failures.map(({ source }) => source),
+		const failures = new Set(
+			FAILING.flatMap((mark) => [
+				...placesOf(
+					mark,
+					command.failures.map(({ source }) => source),
+				),
+			]),
 		);
 		// Before the marks of a refusal count as used, because a success can share one.
 		const uncounted = operation.answers.flatMap(({ source, isRefusal }) =>
 			isRefusal
 				? []
-				: only(
-						marksIn(program, source.type, Visibility.Read),
-						"@failureCount",
-						failures,
+				: FAILING.flatMap((mark) =>
+						only(
+							marksIn(program, source.type, Visibility.Read),
+							mark,
+							failures,
+						),
 					),
 		);
 		// A refusal ends the command with 1, whatever it counts.
 		const refused = operation.answers.flatMap(({ source, isRefusal }) =>
 			isRefusal ? marksIn(program, source.type, Visibility.Read) : [],
 		);
-		for (const { place } of only(refused, "@failureCount")) failures.add(place);
+		for (const { place } of FAILING.flatMap((mark) => only(refused, mark))) {
+			failures.add(place);
+		}
 		const lost = [
 			...ASKING.flatMap((mark) => only(sent, mark, asking)),
-			...only(sent, "@failureCount", elsewhere),
+			...FAILING.flatMap((mark) => only(sent, mark, elsewhere)),
 			...uncounted,
-			...only(answered, "@failureCount", failures),
+			...FAILING.flatMap((mark) => only(answered, mark, failures)),
 			...ASKING.flatMap((mark) => only(answered, mark, elsewhere)),
 			...only(answered, "@unixTime", contract.times),
 			...insideRequest(program, operation),
@@ -139,16 +157,22 @@ function insideAnswers(
 	return answers.flatMap(({ source, body, isRefusal }) =>
 		source.responses.flatMap(({ body: payload }) => {
 			if (!payload) return [];
-			const counts = insideOf(fieldsOf(body), payload, body).flatMap((type) =>
-				only(marksIn(program, type, Visibility.Read), "@failureCount"),
-			);
+			const fields = [...fieldsOf(body), ...variantFieldsOf(body)];
+			const inside =
+				fields.length > 0
+					? fields.flatMap(({ source: own }) => (own ? [own.type] : []))
+					: [payload.type];
+			const failures = inside.flatMap((type) => {
+				const marks = marksIn(program, type, Visibility.Read);
+				return FAILING.flatMap((mark) => only(marks, mark));
+			});
 			const whole = payload.property ?? payload.type;
 			const times = typesIn(program, whole, Visibility.Read)
 				.filter((type) => flat.has(type))
 				.flatMap((type) =>
 					only(marksIn(program, type, Visibility.Read), "@unixTime"),
 				);
-			return [...(isRefusal ? [] : counts), ...times];
+			return [...(isRefusal ? [] : failures), ...times];
 		}),
 	);
 }

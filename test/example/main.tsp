@@ -149,6 +149,26 @@ model Fed {
   @failureCount missed: int32;
 }
 
+model Checked {
+  @failsWhen(false) canWalk: boolean;
+  walkError?: string;
+  @failsWhen(false) canSwim?: boolean;
+}
+
+model Fit {
+  state: "Fit";
+}
+
+model Ill {
+  @failsWhen("Ill") state: "Ill";
+  advice: string;
+}
+
+union Health {
+  fit: Fit,
+  ill: Ill,
+}
+
 model Queued {
   @statusCode status: 202;
   @failureCount late: int32;
@@ -309,6 +329,8 @@ interface Pets {
   @patch(#{ implicitOptionality: true })
   @route("/home")
   home(@body home: Home): OkResponse;
+  @get @route("/check") check(): Checked;
+  @get @route("/health") health(): Health;
   @post
   @route("/wake")
   wake(): OkResponse;

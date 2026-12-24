@@ -1,5 +1,6 @@
 import { getNotToolReason } from "@kattebak/typespec-mcp-emitter";
 import {
+	type EnumValue,
 	getDoc,
 	getMaxItemsAsNumeric,
 	getMaxLengthAsNumeric,
@@ -19,6 +20,7 @@ import {
 	type Operation as TypeSpecOperation,
 	type Value,
 } from "@typespec/compiler";
+import { $ } from "@typespec/compiler/typekit";
 import { getExtensions } from "@typespec/openapi";
 import { reportDiagnostic, stateKeys } from "./lib.js";
 import { checkMarks } from "./marks.js";
@@ -33,6 +35,7 @@ import {
 	isNumber,
 	type Member,
 	type TypeRef,
+	variantFieldsOf,
 } from "./types.js";
 
 export interface Range {
@@ -89,13 +92,15 @@ export interface Command {
 	items?: { field?: string; type: TypeRef };
 	columns: string[];
 	/**
-	 * What counts or lists what the server didn't do, each with the statuses of its answer.
-	 * It is a field of the body, or the whole body.
+	 * What says that the server failed or didn't do a part, each with the statuses of its
+	 * answer. It is a field of the body, or the whole body.
 	 */
 	failures: {
 		range: Answer["range"];
 		name: string;
 		isBody: boolean;
+		/** The values, as JSON, that are a failure. Without any it counts or lists them. */
+		values: string[];
 		source?: ModelProperty;
 	}[];
 }
@@ -273,12 +278,43 @@ function resolveFailures(
 				});
 			}
 		}
-		return counts.map(({ name, isBody, source }) => ({
-			range,
-			name,
-			isBody,
-			source,
-		}));
+		const failing = [
+			...fieldsOf(body),
+			...variantFieldsOf(body).filter(({ isTag }) => isTag),
+		].flatMap(({ name, source }) => {
+			const values = source ? resolveFailing(program, source) : [];
+			return values.length > 0
+				? [{ range, name, isBody: false, values, source }]
+				: [];
+		});
+		return [
+			...counts.map(({ name, isBody, source }) => ({
+				...{ range, name, isBody, source },
+				values: [],
+			})),
+			...failing,
+		];
+	});
+}
+
+/** A value that the field can't have would hide a failure. */
+function resolveFailing(program: Program, source: ModelProperty): string[] {
+	const { literal, type } = $(program);
+	const values = findMark(source, "@failsWhen")?.args ?? [];
+	return values.map(({ value, jsValue }) => {
+		const json = toJson(program, value as Value, source);
+		const isMember = (value as Value).valueKind === "EnumValue";
+		const own = isMember
+			? (value as EnumValue).value
+			: literal.create(jsValue as string | number | boolean);
+		if (!type.isAssignableTo(own, source.type, source)) {
+			reportDiagnostic(program, {
+				code: "invalid-fails-when",
+				format: { name: source.name, value: json },
+				target: source,
+			});
+		}
+		return json;
 	});
 }
 

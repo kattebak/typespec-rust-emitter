@@ -51,3 +51,14 @@ extern dec unixTime(
  * unless it is 0 or empty, so it has to be a whole number or a list, and can't be optional.
  */
 extern dec failureCount(target: ModelProperty);
+
+/**
+ * The values of a field of an answer that say that it failed, such as `false` for a
+ * connection that was tested. The command prints the answer and fails. A field that isn't
+ * there is no failure. In an answer with variants it goes on the field that tells them apart.
+ */
+extern dec failsWhen(
+  target: ModelProperty,
+  value: valueof unknown | numeric,
+  ...others: valueof (unknown | numeric)[]
+);

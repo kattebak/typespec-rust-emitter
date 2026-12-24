@@ -841,6 +841,48 @@ fn a_page_with_failures_is_the_last_and_shows_them() {
 }
 
 #[test]
+fn an_answer_that_says_it_failed_shows_why_and_ends_with_an_error() {
+    let refused = r#"{"canWalk":false,"walkError":"A sore paw"}"#;
+    for (command, answer, code, stdout, stderr) in [
+        (
+            "check",
+            refused,
+            1,
+            "canWalk: false\nwalkError: A sore paw\n",
+            "Not everything was done: canWalk is false\n",
+        ),
+        ("check", r#"{"canWalk":true}"#, 0, "canWalk: true\n", ""),
+        (
+            "check",
+            r#"{"canWalk":true,"canSwim":false}"#,
+            1,
+            "canWalk: true\ncanSwim: false\n",
+            "Not everything was done: canSwim is false\n",
+        ),
+        ("health", r#"{"state":"Fit"}"#, 0, "state: Fit\n", ""),
+        (
+            "health",
+            r#"{"state":"Ill","advice":"Rest"}"#,
+            1,
+            "state: Ill\nadvice: Rest\n",
+            "Not everything was done: state is Ill\n",
+        ),
+    ] {
+        let server = Server::new(&[("200 OK", answer), ("200 OK", answer)]);
+        let outcome = run(EXAMPLE, &server.address, &["pets", command], "");
+        assert_eq!((outcome.code, outcome.stdout.as_str()), (code, stdout));
+        assert_eq!(outcome.stderr, stderr);
+        let json = ["pets", command, "--json"];
+        let outcome = run(EXAMPLE, &server.address, &json, "");
+        assert_eq!(
+            (outcome.code, outcome.stdout),
+            (code, format!("{answer}\n"))
+        );
+        server.requests();
+    }
+}
+
+#[test]
 fn a_number_is_harmless_only_when_every_digit_is_that_of_the_contract() {
     for (arguments, is_harmless) in [
         (&["--force", "0"][..], true),

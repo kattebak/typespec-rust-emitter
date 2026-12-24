@@ -58,6 +58,7 @@ function unixTime(
 function harmlessWhen(_: DecoratorContext, _target: ModelProperty): void {}
 function needsPerson(_: DecoratorContext, _target: ModelProperty): void {}
 function failureCount(_: DecoratorContext, _target: ModelProperty): void {}
+function failsWhen(_: DecoratorContext, _target: ModelProperty): void {}
 
 export const $decorators = {
 	"Kattebak.Rust": {
@@ -68,5 +69,6 @@ export const $decorators = {
 		needsPerson,
 		unixTime,
 		failureCount,
+		failsWhen,
 	},
 };

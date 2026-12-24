@@ -141,6 +141,20 @@ export function fieldsOf(type: TypeRef | undefined): Field[] {
 	return shape?.kind === "struct" ? shape.fields : [];
 }
 
+/** The fields of every variant of a union, and whether each tells the variants apart. */
+export function variantFieldsOf(
+	type: TypeRef | undefined,
+): (Field & { isTag: boolean })[] {
+	const shape = type?.kind === "declared" ? type.declaration.shape : undefined;
+	if (shape?.kind !== "union") return [];
+	return shape.variants.flatMap((variant) =>
+		fieldsOf(variant.type).map((field) => ({
+			...field,
+			isTag: field.name === shape.tag,
+		})),
+	);
+}
+
 /** Whether the compiler has this mark on the property that a field comes from. */
 export function hasMark({ source }: Pick<Field, "source">, mark: Mark) {
 	return Boolean(source && findMark(source, mark));
@@ -148,6 +162,7 @@ export function hasMark({ source }: Pick<Field, "source">, mark: Mark) {
 
 export type Mark =
 	| "@continuationToken"
+	| "@failsWhen"
 	| "@failureCount"
 	| "@harmlessWhen"
 	| "@needsPerson"
