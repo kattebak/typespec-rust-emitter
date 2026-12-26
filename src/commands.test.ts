@@ -554,21 +554,58 @@ test("only a list that can be empty and is told apart from no list can be emptie
 	);
 });
 
-test("a patch never sends a default that nobody asked for", async () => {
+test("a patch or a put never sends a default that nobody asked for", async () => {
 	const { commands, codes } = await resolve(`
-		model Party { title: string = "x"; guests: { name: string }[] = #[]; }
+		model Party { title: string = "x"; tags: string[] = #[]; guests: { name: string }[] = #[]; }
 		/** x */ @patch(#{ implicitOptionality: false }) op update(@body party: Party): void;
+		/** x */ @put op replace(@body party: Party): void;
 		/** x */ @route("/new") @post op create(@body party: Party): void;
 	`);
 	assert.deepEqual(codes, []);
+	const required = [undefined, true];
 	assert.deepEqual(
-		commands.map(({ operation, arguments: all }) => [
-			operation.id,
-			...all.map(({ fallback, isRequired }) => [fallback, isRequired]),
-		]),
+		Object.fromEntries(
+			commands.map(({ operation, arguments: all }) => [
+				operation.id,
+				all.map(({ fallback, isRequired }) => [fallback, isRequired]),
+			]),
+		),
+		{
+			create: [["x", false], required, ["[]", false]],
+			replace: [required, required, required],
+			update: [required, required, required],
+		},
+	);
+});
+
+test("a doc loses the indentation that its lines share, unless it starts with a list", async () => {
+	const { commands, codes } = await resolve(`
+		@service namespace Inner {
+			/**
+				Moves
+				it.
+
+				Then stops:
+
+				- the first
+				  - inner
+
+				    code
+			*/
+			@summary("Move") @route("/a") @post op moveIt(): void;
+			@doc("""
+				- the first
+				  - inner
+				""")
+			@route("/b") @post op list(): void;
+		}
+	`);
+	assert.deepEqual(codes, []);
+	assert.deepEqual(
+		commands.map(({ doc }) => doc),
 		[
-			["create", ["x", false], ["[]", false]],
-			["update", [undefined, true], [undefined, true]],
+			"Move\n\nMoves\nit.\n\nThen stops:\n\n- the first\n  - inner\n\n    code",
+			"- the first\n  - inner",
 		],
 	);
 });

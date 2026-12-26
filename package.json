@@ -1,6 +1,6 @@
 {
 	"name": "@kattebak/typespec-rust-emitter",
-	"version": "0.5.0",
+	"version": "0.6.0",
 	"private": true,
 	"description": "TypeSpec emitter that writes a Rust client and command line from HTTP operations",
 	"type": "module",
@@ -26,7 +26,7 @@
 		"prepack": "tsc"
 	},
 	"dependencies": {
-		"@kattebak/typespec-mcp-emitter": "^1.2.0",
+		"@kattebak/typespec-mcp-emitter": "^1.2.0 || ^2.0.0",
 		"@typespec/compiler": "^1.17.0",
 		"@typespec/http": "^1.17.0",
 		"@typespec/openapi": "^1.19.0"

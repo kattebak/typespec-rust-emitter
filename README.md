@@ -7,7 +7,7 @@ A TypeSpec emitter that writes a Rust client and a command line for an HTTP serv
 The package is a file on a [GitHub release](https://github.com/kattebak/typespec-rust-emitter/releases), and npm installs it by its address:
 
 ```sh
-npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.4.0/kattebak-typespec-rust-emitter-0.4.0.tgz
+npm install --save-dev https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.6.0/kattebak-typespec-rust-emitter-0.6.0.tgz
 ```
 
 ```yaml
@@ -71,12 +71,13 @@ async fn main() -> ExitCode {
 **Arguments.** What is in the path comes first, by position. Everything else has a name, also each field of the body.
 
 - A list takes more values: `--ids a b`. In a body, `--empty-ids` sends a list without values. The help says what happens without either one: in a `PATCH` the server keeps what it has, and otherwise no list is sent. A list with a `@minItems` above 0 has no such argument.
+- A field of the body that isn't optional and has a default sends that default when you leave it out. In a `PATCH` or a `PUT` it is a required argument, because the default would replace what the server has. A list of plain values is required in a `POST` too.
 - A structure takes JSON, and so does a list of them, where `[]` is the empty one.
 - A field that can be `null` also has `--no-<name>`.
 - A `@secret` takes a file, `--password-file`, so that it stays out of the list of processes. `-` is standard input.
 - `--input` takes the whole body from a JSON file, and other arguments replace its fields. The same limits hold for both.
 
-**Help.** The text is the `@doc` of the contract. The lines of one paragraph are joined, and paragraphs, lists and code stay as they are.
+**Help.** The text is the `@doc` of the contract. The lines of one paragraph are joined, and paragraphs, lists and code stay as they are. Indentation that all lines after the first share doesn't count, because a doc comment without stars has it. So put code between two lines of ` ``` `. A text that starts with a list keeps its indentation, so give such a comment stars.
 
 **Output.** An answer prints as `name: value` lines, and a list with `@commandColumns` as a table, with `ACCOUNT ID` above `accountId`. A list with a `@continuationToken` prints every page, as it comes in, when the operation only reads. Any other operation is sent once, and takes the token as an argument. Control characters show as their code, such as `\u{1b}`.
 
@@ -132,7 +133,7 @@ op listMailboxes(): MailboxList;
 | `@notTool("reason")`                 | The same, for the tools of typespec-mcp-emitter as well.                                                                                                                                                                                                                                                          |
 | An OpenAPI extension                 | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds. More of them are a list, or have a space between, as in the `scope` of OAuth.                                                                                                                |
 
-All of them are optional. `@toolEffect` and `@notTool` are those of [typespec-mcp-emitter](https://github.com/kattebak/typespec-mcp-emitter).
+All of them are optional. `@toolEffect` and `@notTool` are those of [typespec-mcp-emitter](https://github.com/kattebak/typespec-mcp-emitter), 1.2.0 or later or 2.x.
 
 ## Client
 
@@ -220,6 +221,11 @@ These are `unsupported-type`:
 - A cookie, a parameter that is a structure, and a path parameter that is optional, a list or keeps its slashes.
 - Two answers with one status and different types, an answer that can lack its body, and a body in the answer to a `HEAD`.
 
+## From 0.5.0 to 0.6.0
+
+- **In the body of a `PUT`, a field that isn't optional and has a default is now a required argument**, as in a `PATCH`. Give it as an argument or in the `--input` file, or the command ends with 2. The command sent that default before, over the value that the server had. A list of plain values already was required. For a list of structures, `[]` is the empty one.
+- **Indentation that all lines of a doc share after the first is gone** from the help and from the doc comments in Rust. In a comment without stars the second paragraph was code, and `cargo test` in a library compiled it. Code that is only indented, with nothing less indented after the first line, is now text. Put it between two lines of ` ``` `.
+
 ## From 0.4.0 to 0.5.0
 
 `cli::Failures` has a new field, `values`, for who builds one by hand.
@@ -239,7 +245,7 @@ These change what a command does or prints, for who has a script or a test on it
 
 - An error has the command and not the operation id. After a 404, a 405 or a 501 that the contract doesn't have, it starts with the server's own sentence.
 - The heads of a table are words: `ACCOUNT ID`, and not `ACCOUNTID`. `--json` is the same.
-- In the body of a `PATCH`, a field that isn't optional and has a default is now a required argument. The command sent that default before, over the value that the server had.
+- In the body of a `PATCH`, a field that isn't optional and has a default is now a required argument. Give it as an argument or in the `--input` file, or the command ends with 2. The command sent that default before, over the value that the server had.
 
 ## Work on it
 

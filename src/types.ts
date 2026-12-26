@@ -2,7 +2,6 @@ import {
 	type EnumMember,
 	getDiscriminatedUnion,
 	getDiscriminator,
-	getDoc,
 	getEncode,
 	getFriendlyName,
 	getNamespaceFullName,
@@ -29,6 +28,7 @@ import {
 	type MetadataInfo,
 	Visibility,
 } from "@typespec/http";
+import { readDoc } from "./help.js";
 import { reportDiagnostic, stateKeys, type UnixTime } from "./lib.js";
 import { toPascalCase, toTypeName } from "./names.js";
 
@@ -292,7 +292,7 @@ export class TypeResolver {
 		}
 		return {
 			name,
-			doc: getDoc(this.#program, header),
+			doc: readDoc(this.#program, header),
 			type: this.property(header, Visibility.Read, { owner, member: name }),
 			optional: header.optional,
 		};
@@ -467,14 +467,14 @@ export class TypeResolver {
 			case "Enum":
 				return [...type.members.values()].map((member) => ({
 					name: member.name,
-					doc: getDoc(this.#program, member),
+					doc: readDoc(this.#program, member),
 					value: this.#wireValue(member),
 				}));
 			case "EnumMember":
 				return [
 					{
 						name: name ?? type.name,
-						doc: doc ?? getDoc(this.#program, type),
+						doc: doc ?? readDoc(this.#program, type),
 						value: this.#wireValue(type),
 					},
 				];
@@ -504,7 +504,7 @@ export class TypeResolver {
 			if (variant.type.kind === "Union") return this.#flatten(variant.type);
 			return {
 				name: typeof variant.name === "string" ? variant.name : undefined,
-				doc: getDoc(this.#program, variant),
+				doc: readDoc(this.#program, variant),
 				type: variant.type,
 			};
 		});
@@ -648,7 +648,7 @@ export class TypeResolver {
 			kind: "struct",
 			fields: this.#properties(model, visibility).map((property) => ({
 				name: this.#wireName(property),
-				doc: getDoc(this.#program, property),
+				doc: readDoc(this.#program, property),
 				type: this.property(property, visibility, {
 					owner,
 					member: property.name,
@@ -707,7 +707,7 @@ export class TypeResolver {
 
 		const declared: Declared = {
 			name: "",
-			doc: getDoc(this.#program, type),
+			doc: readDoc(this.#program, type),
 			shape: { kind: "struct", fields: [] },
 			type,
 			visibility: form,

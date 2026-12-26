@@ -1,3 +1,23 @@
+import { getDoc, type Program, type Type } from "@typespec/compiler";
+
+const ITEM = /^(?:[-*+]|(\d+)[.)])\s/;
+
+/**
+ * The doc of the contract, without the indentation that all lines after the first share. In
+ * a comment without stars TypeSpec keeps it, and Markdown takes it for code. After the item
+ * of a list it says what belongs to that item, so there it stays.
+ */
+export function readDoc(program: Program, target: Type): string | undefined {
+	const doc = getDoc(program, target);
+	if (!doc || ITEM.test(doc)) return doc;
+	const [first, ...others] = doc.split(/\r?\n/);
+	const indents = others
+		.filter((line) => line.trim() !== "")
+		.map((line) => line.search(/\S/));
+	const shared = Math.min(...indents);
+	return [first, ...others.map((line) => line.slice(shared))].join("\n");
+}
+
 /**
  * Joins the lines of each paragraph, which the contract breaks to fit its file. What
  * Markdown keeps apart stays: paragraphs, the items of a list, headings, quotes, tables and
@@ -17,7 +37,7 @@ export function joinLines(text: string): string {
 			isOpen = false;
 			continue;
 		}
-		const item = /^(?:[-*+]|(\d+)[.)])\s/.exec(own);
+		const item = ITEM.exec(own);
 		// A number at the start of a line is mostly a part of the sentence.
 		const isItem = item && (!isOpen || isInList || Number(item[1] ?? 1) === 1);
 		const isCode: boolean = !isOpen && !isInList && /^( {4}|\t)/.test(line);
