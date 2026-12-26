@@ -77,7 +77,7 @@ async fn main() -> ExitCode {
 - A `@secret` takes a file, `--password-file`, so that it stays out of the list of processes. `-` is standard input.
 - `--input` takes the whole body from a JSON file, and other arguments replace its fields. The same limits hold for both.
 
-**Help.** The text is the `@doc` of the contract. The lines of one paragraph are joined, and paragraphs, lists and code stay as they are. Indentation that all lines after the first share doesn't count, because a doc comment without stars has it. So put code between two lines of ` ``` `. A text that starts with a list keeps its indentation.
+**Help.** The text is the `@doc` of the contract. The lines of one paragraph are joined, and paragraphs, lists and code stay as they are. Indentation that all lines after the first share doesn't count, because a doc comment without stars has it. So put code between two lines of ` ``` `. A text that starts with a list keeps its indentation, so give such a comment stars.
 
 **Output.** An answer prints as `name: value` lines, and a list with `@commandColumns` as a table, with `ACCOUNT ID` above `accountId`. A list with a `@continuationToken` prints every page, as it comes in, when the operation only reads. Any other operation is sent once, and takes the token as an argument. Control characters show as their code, such as `\u{1b}`.
 
@@ -133,7 +133,7 @@ op listMailboxes(): MailboxList;
 | `@notTool("reason")`                 | The same, for the tools of typespec-mcp-emitter as well.                                                                                                                                                                                                                                                          |
 | An OpenAPI extension                 | With the option `permission-extension: "x-scope"`, the help names the permission that `@extension("x-scope")` holds. More of them are a list, or have a space between, as in the `scope` of OAuth.                                                                                                                |
 
-All of them are optional. `@toolEffect` and `@notTool` are those of [typespec-mcp-emitter](https://github.com/kattebak/typespec-mcp-emitter).
+All of them are optional. `@toolEffect` and `@notTool` are those of [typespec-mcp-emitter](https://github.com/kattebak/typespec-mcp-emitter), 1.2.0 or later or 2.x.
 
 ## Client
 
