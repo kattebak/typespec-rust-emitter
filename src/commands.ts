@@ -1,7 +1,6 @@
 import { getNotToolReason } from "@kattebak/typespec-mcp-emitter";
 import {
 	type EnumValue,
-	getDoc,
 	getMaxItemsAsNumeric,
 	getMaxLengthAsNumeric,
 	getMaxValueAsNumeric,
@@ -21,7 +20,9 @@ import {
 	type Value,
 } from "@typespec/compiler";
 import { $ } from "@typespec/compiler/typekit";
+import type { HttpVerb } from "@typespec/http";
 import { getExtensions } from "@typespec/openapi";
+import { readDoc } from "./help.js";
 import { reportDiagnostic, stateKeys } from "./lib.js";
 import { checkMarks } from "./marks.js";
 import { claimName, toKebabCase, toSentence } from "./names.js";
@@ -175,7 +176,7 @@ function resolveCommand(
 		});
 	}
 
-	const about = [getSummary(program, target), getDoc(program, target)];
+	const about = [getSummary(program, target), readDoc(program, target)];
 	if (!about.some(Boolean)) {
 		about.push(toSentence(target.name), docOf(items?.type ?? answers[0]?.type));
 	}
@@ -194,7 +195,7 @@ function resolveCommand(
 	});
 	const all = [
 		...parameters,
-		...bodyArguments(program, body?.type, taken, http.verb === "patch"),
+		...bodyArguments(program, body?.type, taken, http.verb),
 	];
 	return {
 		name,
@@ -323,12 +324,12 @@ function bodyArguments(
 	program: Program,
 	type: TypeRef | undefined,
 	taken: Set<string>,
-	isPatch: boolean,
+	verb: HttpVerb,
 ): Argument[] {
 	if (!type) return [];
 	if (type.kind === "declared" && type.declaration.shape.kind === "struct") {
 		return type.declaration.shape.fields.map((field) => ({
-			...resolveArgument(program, field, taken, isPatch),
+			...resolveArgument(program, field, taken, verb),
 			field: field.name,
 		}));
 	}
@@ -341,8 +342,9 @@ function resolveArgument(
 	program: Program,
 	field: Field,
 	taken: Set<string>,
-	isPatch = false,
+	verb?: HttpVerb,
 ): Argument {
+	const isPatch = verb === "patch";
 	const { source } = field;
 	const isNullable = field.type.kind === "option";
 	const type = field.type.kind === "option" ? field.type.of : field.type;
@@ -361,9 +363,10 @@ function resolveArgument(
 					max: limit(program, getMaxItemsAsNumeric, source),
 				}
 			: undefined;
-	// In a patch the default would replace the value that the server has.
+	// In a patch or a put the default would replace the value that the server has.
+	const isChange = isPatch || verb === "put";
 	const fallback =
-		source && !field.optional && !isList && !isPatch
+		source && !field.optional && !isList && !isChange
 			? resolveFallback(program, source, kind)
 			: undefined;
 	const note =

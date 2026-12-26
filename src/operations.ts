@@ -1,11 +1,6 @@
 import { STATUS_CODES } from "node:http";
 import { getToolEffect } from "@kattebak/typespec-mcp-emitter";
-import {
-	getDoc,
-	isErrorModel,
-	type Program,
-	type Type,
-} from "@typespec/compiler";
+import { isErrorModel, type Program, type Type } from "@typespec/compiler";
 import {
 	getAllHttpServices,
 	type HttpOperation,
@@ -14,6 +9,7 @@ import {
 	resolveRequestVisibility,
 } from "@typespec/http";
 import { resolveOperationId } from "@typespec/openapi";
+import { readDoc } from "./help.js";
 import { reportDiagnostic } from "./lib.js";
 import { claimName, toPascalCase, toTypeName } from "./names.js";
 import {
@@ -99,7 +95,7 @@ function resolveOperation(
 	);
 	const fields: Field[] = parameters.map(({ param }) => ({
 		name: param.name,
-		doc: getDoc(program, param),
+		doc: readDoc(program, param),
 		type: resolver.property(param, visibility, { owner, member: param.name }),
 		optional: param.optional,
 		source: param,
@@ -130,7 +126,7 @@ function resolveOperation(
 		effect,
 		request: {
 			name: toTypeName(name),
-			doc: getDoc(program, operation),
+			doc: readDoc(program, operation),
 			shape: { kind: "struct", fields },
 		},
 		parameters: parameters.map((parameter, index) =>

@@ -332,6 +332,12 @@ interface Pets {
   home(@body home: Home): OkResponse;
   @get @route("/check") check(): Checked;
   @get @route("/health") health(): Health;
+
+  /**
+    Wake every pet.
+
+    This comment has no stars. Its second paragraph is text, and no code that Rust compiles.
+  */
   @post
   @route("/wake")
   wake(): OkResponse;
