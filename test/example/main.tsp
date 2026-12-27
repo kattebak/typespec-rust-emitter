@@ -207,12 +207,12 @@ model Visit {
 
 model Trip {
   @harmlessWhen("park", "yard") to?: string;
-  @harmlessWhen(false) @needsPerson forGood?: boolean = false;
+  @harmlessWhen(false) forGood?: boolean = false;
 }
 
 model Home {
-  @harmlessWhen(false) @needsPerson sell?: boolean = false;
-  @harmlessWhen(false) @needsPerson tearDown?: boolean = false;
+  @harmlessWhen(false) sell?: boolean = false;
+  @harmlessWhen(false) tearDown?: boolean = false;
 }
 
 model Checkup {
@@ -308,7 +308,7 @@ interface Pets {
   @post
   @route("/groom")
   groom(
-    @query @harmlessWhen(0) force?: float64 = 0,
+    @query @harmlessWhen(0) pressure?: float64 = 0,
     @query @harmlessWhen(9007199254740993) budget?: int64 = 9007199254740993,
   ):
     | {

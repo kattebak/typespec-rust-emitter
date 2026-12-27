@@ -165,7 +165,6 @@ export type Mark =
 	| "@failsWhen"
 	| "@failureCount"
 	| "@harmlessWhen"
-	| "@needsPerson"
 	| "@pageItems"
 	| "@unixTime";
 

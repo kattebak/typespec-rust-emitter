@@ -23,11 +23,9 @@ import {
 	variantFieldsOf,
 } from "./types.js";
 
-/** The marks that decide what a command asks. */
-const ASKING = ["@harmlessWhen", "@needsPerson"] as const;
 /** The marks that decide whether an answer is a failure. */
 const FAILING = ["@failureCount", "@failsWhen"] as const;
-const MARKS = [...FAILING, ...ASKING, "@unixTime"] as const;
+const MARKS = [...FAILING, "@harmlessWhen", "@unixTime"] as const;
 
 interface Marked {
 	mark: (typeof MARKS)[number];
@@ -61,7 +59,7 @@ export function checkMarks(
 	}));
 	// A model can be in a request and in an answer, and a mark is about only one of them.
 	const isAbout = [
-		...all.flatMap(({ sent }) => ASKING.flatMap((mark) => only(sent, mark))),
+		...all.flatMap(({ sent }) => only(sent, "@harmlessWhen")),
 		...all.flatMap(({ answered }) =>
 			FAILING.flatMap((mark) => only(answered, mark)),
 		),
@@ -70,18 +68,10 @@ export function checkMarks(
 	for (const command of commands) {
 		const { operation } = command;
 		const { sent, answered } = all[contract.operations.indexOf(operation)];
-		const asking = new Set([
-			...placesOf(
-				"@harmlessWhen",
-				command.arguments.map(({ source }) => source),
-			),
-			...placesOf(
-				"@needsPerson",
-				command.arguments.map((own) =>
-					own.needsPerson ? own.source : undefined,
-				),
-			),
-		]);
+		const asking = placesOf(
+			"@harmlessWhen",
+			command.arguments.map(({ source }) => source),
+		);
 		const failures = new Set(
 			FAILING.flatMap((mark) => [
 				...placesOf(
@@ -110,11 +100,11 @@ export function checkMarks(
 			failures.add(place);
 		}
 		const lost = [
-			...ASKING.flatMap((mark) => only(sent, mark, asking)),
+			...only(sent, "@harmlessWhen", asking),
 			...FAILING.flatMap((mark) => only(sent, mark, elsewhere)),
 			...uncounted,
 			...FAILING.flatMap((mark) => only(answered, mark, failures)),
-			...ASKING.flatMap((mark) => only(answered, mark, elsewhere)),
+			...only(answered, "@harmlessWhen", elsewhere),
 			...only(answered, "@unixTime", contract.times),
 			...insideRequest(program, operation),
 			...insideAnswers(program, contract, operation),
@@ -143,10 +133,9 @@ function insideRequest(program: Program, operation: Operation): Marked[] {
 	];
 	const inside = insideOf(fields, http.parameters.body, body?.type);
 	const visibility = sentIn(program, operation);
-	return inside.flatMap((type) => {
-		const marks = marksIn(program, type, visibility);
-		return ASKING.flatMap((mark) => only(marks, mark));
-	});
+	return inside.flatMap((type) =>
+		only(marksIn(program, type, visibility), "@harmlessWhen"),
+	);
 }
 
 function insideAnswers(

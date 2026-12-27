@@ -71,8 +71,6 @@ export interface Argument {
 	emptiedBy?: { name: string; doc: string };
 	/** The values, as JSON, with which the operation erases or sends nothing. */
 	harmless?: { values: string[]; isWhenAbsent: boolean };
-	/** Whether only a person can confirm a value that isn't harmless. */
-	needsPerson: boolean;
 	/** The property of the contract. */
 	source?: ModelProperty;
 }
@@ -107,7 +105,7 @@ export interface Command {
 }
 
 /** Arguments the runtime adds to commands itself. */
-const TAKEN_ARGUMENTS = ["help", "input", "json", "version", "yes"];
+const TAKEN_ARGUMENTS = ["force", "help", "input", "json", "version"];
 
 /** Every operation is a command, except where the contract gives a reason why not. */
 export function resolveCommands(
@@ -374,15 +372,10 @@ function resolveArgument(
 			? `[] sends an empty list. Without this, ${withoutList(isPatch)}.`
 			: undefined;
 	const harmless = source && resolveHarmless(program, source, isPatch);
-	const needsPerson = Boolean(harmless && hasMark(field, "@needsPerson"));
-	const is = harmless?.isWhenAbsent ? "is" : "is given as";
-	const warning = needsPerson
-		? `Unless this ${is} ${harmless?.values.join(" or ")}, a person has to confirm it in a terminal, and --yes doesn't count.`
-		: undefined;
 	return {
 		name: claimName(name, taken, "-value"),
 		place: "Body",
-		doc: [field.doc ?? docOf(item), note, warning].filter(Boolean).join("\n\n"),
+		doc: [field.doc ?? docOf(item), note].filter(Boolean).join("\n\n"),
 		kind,
 		isRequired: !field.optional && fallback === undefined,
 		items: isList ? items : undefined,
@@ -393,7 +386,6 @@ function resolveArgument(
 				? claimName(`no-${plain}`, taken, "-value")
 				: undefined,
 		harmless,
-		needsPerson,
 		source,
 	};
 }

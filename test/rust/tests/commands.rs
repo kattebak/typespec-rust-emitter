@@ -45,6 +45,10 @@ fn body(request: &str) -> &str {
     request.split_once("\r\n\r\n").unwrap().1
 }
 
+/// What a command says when it needs an answer and nobody can give one.
+const ASKED: &str = "may be impossible to undo. Go on?
+Nothing was sent. Add --force to go on without a question.";
+
 #[test]
 fn clap_accepts_every_command() {
     for subcommands in [
@@ -219,7 +223,7 @@ fn an_answer_the_types_refuse_ends_with_1_and_json_still_shows_it() {
 #[test]
 fn arguments_become_the_body_and_replace_that_of_a_file() {
     let server = Server::new(&[("204 No Content", ""), ("204 No Content", "")]);
-    let create = ["labels", "create", ID, "--json", "--yes"];
+    let create = ["labels", "create", ID, "--json", "--force"];
     run(
         REMIT,
         &server.address,
@@ -245,7 +249,7 @@ fn each_kind_of_argument_becomes_its_json() {
         let outcome = run(
             REMIT,
             &server.address,
-            &[arguments, &["--yes"]].concat(),
+            &[arguments, &["--force"]].concat(),
             "hush\n",
         );
         assert_eq!(outcome.stderr, "No (no)\n");
@@ -289,13 +293,13 @@ fn an_empty_list_is_sent_and_no_list_is_not() {
         ),
     ] {
         let server = Server::new(&[done]);
-        let all = [&["pets", "walk", "--yes"], arguments].concat();
+        let all = [&["pets", "walk", "--force"], arguments].concat();
         let outcome = run(EXAMPLE, &server.address, &all, input);
         assert_eq!(outcome.code, 0, "{all:?}: {}", outcome.stderr);
         assert_eq!(body(&server.requests()[0]), expected);
     }
     for arguments in [&["--pet-ids"][..], &["--pet-ids", "1", "--empty-pet-ids"]] {
-        let all = [&["pets", "walk", "--yes"], arguments].concat();
+        let all = [&["pets", "walk", "--force"], arguments].concat();
         let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, "");
         assert_eq!(outcome.code, 2, "{all:?}: {}", outcome.stderr);
     }
@@ -373,16 +377,15 @@ fn wrong_use_ends_with_2_and_sends_nothing() {
         "EOF while parsing",
     );
     refuse(
-        &["people", "sign-out", "..", "--yes"],
+        &["people", "sign-out", "..", "--force"],
         "",
         "userId can't be \"..\"",
     );
-    let question = "may be impossible to undo. Add --yes";
-    refuse(&["labels", "delete", ID, ID], "", question);
+    refuse(&["labels", "delete", ID, ID], "", ASKED);
     // Nothing in the contract says yet that these are safe, or that they aren't.
-    refuse(&["outbox", "send", ID], "", question);
-    refuse(&["trash", "empty", ID], "", question);
-    refuse(&["messages", "delete", "--message-ids", ID], "", question);
+    refuse(&["outbox", "send", ID], "", ASKED);
+    refuse(&["trash", "empty", ID], "", ASKED);
+    refuse(&["messages", "delete", "--message-ids", ID], "", ASKED);
 }
 
 /// An answer of each kind, and what a login page or a broken server makes of it.
@@ -395,12 +398,12 @@ fn only_an_answer_of_the_contract_ends_with_0() {
     let refused = r#"{"code":"no","message":"No"}"#;
     let moved = "302 Found\r\nlocation: /app";
     let plain = "200 OK\r\ncontent-type: text/plain";
-    let delete: &[&str] = &["labels", "delete", ID, ID, "--yes"];
+    let delete: &[&str] = &["labels", "delete", ID, ID, "--force"];
     let callback: &[&str] = &["callback", "microsoft", "--code", "c", "--state", "s"];
-    let json: &[&str] = &["pets", "feed", "--yes"];
-    let headers: &[&str] = &["name", "rename", "7", "--name", "Al", "--yes"];
+    let json: &[&str] = &["pets", "feed", "--force"];
+    let headers: &[&str] = &["name", "rename", "7", "--name", "Al", "--force"];
     let text: &[&str] = &["pets", "story", "7"];
-    let nothing: &[&str] = &["pets", "wake", "--yes"];
+    let nothing: &[&str] = &["pets", "wake", "--force"];
     let feed: &[&str] = &["calendar", "get", "t"];
     let calendar =
         "200 OK\r\netag: e\r\nlast-modified: l\r\ncontent-type: Text/Calendar; charset=\"UTF\\-8\"";
@@ -532,7 +535,7 @@ fn a_refusal_ends_with_1_and_keeps_its_json() {
         r#"{"code":"forbidden","message":"Not \u001b[31mallowed","details":{"scope":"mail:act"}}"#,
     );
     let server = Server::new(&[answer, answer]);
-    let delete = ["labels", "delete", ID, ID, "--yes"];
+    let delete = ["labels", "delete", ID, ID, "--force"];
     let sentence = "Not \\u{1b}[31mallowed (forbidden)\n  scope: mail:act\n";
     let outcome = run(REMIT, &server.address, &delete, "");
     assert_eq!((outcome.code, outcome.stdout.as_str()), (1, ""));
@@ -555,7 +558,7 @@ fn only_a_command_that_reads_accepts_a_reader_that_stops_early() {
     let refusal = ("403 Forbidden", r#"{"code":"no","message":"No"}"#);
     let fed = ("200 OK", r#"{"fed":2,"missed":0}"#);
     let list: &[&str] = &["labels", "list", ID, "--json"];
-    let feed: &[&str] = &["pets", "feed", "--yes"];
+    let feed: &[&str] = &["pets", "feed", "--force"];
     for (program, arguments, answer, code, stderr) in [
         (REMIT, list, page, 0, ""),
         (REMIT, list, refusal, 1, "No (no)\n"),
@@ -627,8 +630,12 @@ fn only_what_the_contract_calls_harmless_goes_on_without_a_question() {
         (&["--to", "yard", "--for-good=false"], ""),
         (&["--input", "-"], r#"{"to":"park"}"#),
         (&["--input", "-", "--to", "park"], r#"{"to":"moon"}"#),
-        (&["--to", "moon", "--yes"], ""),
-        (&["--to", "moon", "--for-good=false", "--yes"], ""),
+        (&["--to", "moon", "--force"], ""),
+        (&["--to", "park", "--for-good", "--force"], ""),
+        (
+            &["--input", "-", "--force"],
+            r#"{"to":"moon","forGood":true}"#,
+        ),
     ] {
         let server = Server::new(&[done]);
         let all = [&travel[..], arguments].concat();
@@ -641,46 +648,21 @@ fn only_what_the_contract_calls_harmless_goes_on_without_a_question() {
         (&["--to", "moon"], ""),
         (&["--to", "Park"], ""),
         (&["--for-good=false"], ""),
+        (&["--to", "park", "--for-good"], ""),
         (&["--input", "-"], r#"{"to":"moon","forGood":false}"#),
         (&["--input", "-", "--to", "moon"], r#"{"to":"park"}"#),
     ] {
         let all = [&travel[..], arguments].concat();
         let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, input);
-        let question = "may be impossible to undo. Add --yes";
         assert_eq!(outcome.code, 2, "{all:?}: {}", outcome.stderr);
-        assert!(outcome.stderr.contains(question), "{}", outcome.stderr);
+        assert!(outcome.stderr.contains(ASKED), "{}", outcome.stderr);
     }
 }
 
 #[test]
-fn a_field_that_needs_a_person_is_refused_without_a_terminal() {
-    for (arguments, input) in [
-        (&["--to", "park", "--for-good"][..], ""),
-        (&["--to", "park", "--for-good", "--yes"], ""),
-        (&["--to", "moon", "--for-good", "--yes"], ""),
-        (
-            &["--input", "-", "--yes"],
-            r#"{"to":"park","forGood":true}"#,
-        ),
-        (
-            &["--input", "-", "--yes"],
-            r#"{"to":"park","forGood":false,"forGood":true}"#,
-        ),
-    ] {
-        let all = [&["pets", "travel"], arguments].concat();
-        let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, input);
-        assert_eq!(outcome.code, 2, "{all:?}");
-        assert_eq!(
-            outcome.stderr,
-            "pets travel may be impossible to undo, because of --for-good. A person has to confirm it in a terminal, and --yes doesn't count.\n"
-        );
-    }
-}
-
-#[test]
-fn only_an_answer_in_a_terminal_confirms_a_field_that_needs_a_person() {
-    let question = "pets travel may be impossible to undo, because of --for-good. Go on? [y/N]";
-    let travel = ["pets", "travel", "--to", "park", "--for-good", "--yes"];
+fn a_person_in_a_terminal_is_asked_unless_the_command_has_force() {
+    let question = "pets travel may be impossible to undo. Go on? [y/N]";
+    let travel = ["pets", "travel", "--to", "park", "--for-good"];
     let outcome = run_in_terminal(EXAMPLE, "http://127.0.0.1:9", &travel, "n\n");
     assert_eq!(outcome.code, 2, "{}", outcome.stdout);
     assert!(outcome.stdout.contains(question), "{}", outcome.stdout);
@@ -698,10 +680,9 @@ fn only_an_answer_in_a_terminal_confirms_a_field_that_needs_a_person() {
     let outcome = run_in_terminal(EXAMPLE, "http://127.0.0.1:9", &unseen, "y\n");
     assert_eq!(outcome.code, 2, "{}", outcome.stdout);
 
-    // Without the field nobody is asked.
     let server = Server::new(&[done]);
-    let travel = ["pets", "travel", "--to", "moon", "--yes"];
-    let outcome = run_in_terminal(EXAMPLE, &server.address, &travel, "");
+    let forced = [&travel[..], &["--force"]].concat();
+    let outcome = run_in_terminal(EXAMPLE, &server.address, &forced, "");
     assert_eq!(outcome.code, 0, "{}", outcome.stdout);
     assert!(!outcome.stdout.contains("Go on?"), "{}", outcome.stdout);
     server.requests();
@@ -709,18 +690,12 @@ fn only_an_answer_in_a_terminal_confirms_a_field_that_needs_a_person() {
 
 /// In a patch, a field that isn't there keeps the value it had, and that can do harm.
 #[test]
-fn a_question_has_every_field_that_needs_a_person() {
-    for (arguments, fields) in [
-        (&["--sell", "--tear-down"][..], "--sell and --tear-down"),
-        (&["--sell=false", "--tear-down"], "--tear-down"),
-        (&["--sell=false"], "--tear-down"),
-        (&[], "--sell and --tear-down"),
-    ] {
-        let all = [&["pets", "home", "--yes"], arguments].concat();
+fn a_patch_is_harmless_only_when_every_field_says_so() {
+    for arguments in [&[][..], &["--sell=false"], &["--tear-down=false"]] {
+        let all = [&["pets", "home"], arguments].concat();
         let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, "");
         assert_eq!(outcome.code, 2, "{all:?}");
-        let start = format!("pets home may be impossible to undo, because of {fields}. A person");
-        assert!(outcome.stderr.starts_with(&start), "{}", outcome.stderr);
+        assert!(outcome.stderr.contains(ASKED), "{}", outcome.stderr);
     }
     let server = Server::new(&[("200 OK", "")]);
     let harmless = ["pets", "home", "--sell=false", "--tear-down=false"];
@@ -738,24 +713,12 @@ fn a_body_of_fields_has_to_be_an_object() {
         r#""park""#,
         "null",
     ] {
-        for arguments in [&[][..], &["--yes"], &["--yes", "--to", "park"]] {
+        for arguments in [&[][..], &["--force"], &["--force", "--to", "park"]] {
             let all = [&["pets", "travel", "--input", "-"], arguments].concat();
             let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, input);
             assert_eq!(outcome.code, 2, "{input} {all:?}");
             assert_eq!(outcome.stderr, "The input has to be a JSON object\n");
         }
-    }
-}
-
-#[test]
-fn help_says_what_needs_a_person() {
-    let help = run(EXAMPLE, "", &["pets", "travel", "--help"], "").stdout;
-    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
-    for sentence in [
-        "Unless this is false, a person has to confirm it in a terminal, and --yes doesn't count.",
-        "Go on without a question, except the one about --for-good",
-    ] {
-        assert!(help.contains(sentence), "{help}");
     }
 }
 
@@ -899,9 +862,9 @@ fn an_answer_that_says_it_failed_shows_why_and_ends_with_an_error() {
 #[test]
 fn a_number_is_harmless_only_when_every_digit_is_that_of_the_contract() {
     for (arguments, is_harmless) in [
-        (&["--force", "0"][..], true),
-        (&["--force", "0.0"], true),
-        (&["--force", "0.5"], false),
+        (&["--pressure", "0"][..], true),
+        (&["--pressure", "0.0"], true),
+        (&["--pressure", "0.5"], false),
         (&["--budget", "9007199254740993"], true),
         (&["--budget", "9007199254740992"], false),
     ] {
