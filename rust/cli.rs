@@ -230,8 +230,9 @@ pub fn agrees(question: &str, matches: &ArgMatches) -> Result<bool, Error<()>> {
         return Ok(true);
     }
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        eprintln!("{question}");
         let way = "Nothing was sent. Add --force to go on without a question.";
-        return Err(Error::Invalid(format!("{question}\n{way}")));
+        return Err(Error::Invalid(way.to_owned()));
     }
     eprint!("{question} [y/N] ");
     let mut answer = String::new();
