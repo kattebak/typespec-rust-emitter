@@ -308,7 +308,7 @@ interface Pets {
   @post
   @route("/groom")
   groom(
-    @query @harmlessWhen(0) pressure?: float64 = 0,
+    @query @harmlessWhen(0) force?: float64 = 0,
     @query @harmlessWhen(9007199254740993) budget?: int64 = 9007199254740993,
   ):
     | {

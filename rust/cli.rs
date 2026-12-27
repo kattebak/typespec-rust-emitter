@@ -230,7 +230,7 @@ pub fn agrees(question: &str, matches: &ArgMatches) -> Result<bool, Error<()>> {
         return Ok(true);
     }
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-        eprintln!("{question}");
+        // The question can show a mail, which has no place in the log of a script.
         let way = "Nothing was sent. Add --force to go on without a question.";
         return Err(Error::Invalid(way.to_owned()));
     }

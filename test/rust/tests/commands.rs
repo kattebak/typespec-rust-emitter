@@ -45,9 +45,8 @@ fn body(request: &str) -> &str {
     request.split_once("\r\n\r\n").unwrap().1
 }
 
-/// What a command says when it needs an answer and nobody can give one.
-const ASKED: &str = "may be impossible to undo. Go on?
-Nothing was sent. Add --force to go on without a question.";
+/// All that a command says when it needs an answer and nobody can give one.
+const ASKED: &str = "Nothing was sent. Add --force to go on without a question.\n";
 
 #[test]
 fn clap_accepts_every_command() {
@@ -655,7 +654,7 @@ fn only_what_the_contract_calls_harmless_goes_on_without_a_question() {
         let all = [&travel[..], arguments].concat();
         let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, input);
         assert_eq!(outcome.code, 2, "{all:?}: {}", outcome.stderr);
-        assert!(outcome.stderr.contains(ASKED), "{}", outcome.stderr);
+        assert_eq!(outcome.stderr, ASKED);
     }
 }
 
@@ -695,7 +694,7 @@ fn a_patch_is_harmless_only_when_every_field_says_so() {
         let all = [&["pets", "home"], arguments].concat();
         let outcome = run(EXAMPLE, "http://127.0.0.1:9", &all, "");
         assert_eq!(outcome.code, 2, "{all:?}");
-        assert!(outcome.stderr.contains(ASKED), "{}", outcome.stderr);
+        assert_eq!(outcome.stderr, ASKED);
     }
     let server = Server::new(&[("200 OK", "")]);
     let harmless = ["pets", "home", "--sell=false", "--tear-down=false"];
@@ -862,9 +861,9 @@ fn an_answer_that_says_it_failed_shows_why_and_ends_with_an_error() {
 #[test]
 fn a_number_is_harmless_only_when_every_digit_is_that_of_the_contract() {
     for (arguments, is_harmless) in [
-        (&["--pressure", "0"][..], true),
-        (&["--pressure", "0.0"], true),
-        (&["--pressure", "0.5"], false),
+        (&["--force-value", "0"][..], true),
+        (&["--force-value", "0.0"], true),
+        (&["--force-value", "0.5"], false),
         (&["--budget", "9007199254740993"], true),
         (&["--budget", "9007199254740992"], false),
     ] {
