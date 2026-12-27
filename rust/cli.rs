@@ -53,9 +53,6 @@ pub enum Effect {
     /// Needs a yes, also when the contract doesn't say what the operation does. A field that
     /// is harmless can make it unnecessary.
     Destroy,
-    /// The same, but only a person can confirm a value of these arguments that isn't
-    /// harmless, and `--yes` doesn't count.
-    DestroyByPerson(&'static [&'static str]),
 }
 
 /// Where a value of the contract has numbers that are times.
@@ -221,6 +218,30 @@ fn flag(name: &'static str, help: &'static str) -> Arg {
     flag.help(help)
 }
 
+/// The flag that skips the question of `agrees`, for a command of your own too.
+pub fn force() -> Arg {
+    flag("force", "Go on without a question")
+}
+
+/// Whether to go on: with `--force`, or when a person says yes. It is an error when nobody can
+/// see the question and answer it. A command of your own can ask with it too, and needs `force`.
+pub fn agrees(question: &str, matches: &ArgMatches) -> Result<bool, Error<()>> {
+    if matches.get_flag("force") {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        // The question can show a mail, which has no place in the log of a script.
+        let way = "Nothing was sent. Add --force to go on without a question.";
+        return Err(Error::Invalid(way.to_owned()));
+    }
+    eprint!("{question} [y/N] ");
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}
+
 impl Command {
     fn build(&self, word: &'static str) -> clap::Command {
         let mut command = clap::Command::new(word)
@@ -233,15 +254,8 @@ impl Command {
                 "Take the body from a JSON file, or - for standard input. Other arguments replace its fields",
             ));
         }
-        let yes = flag("yes", "Go on without a question");
-        match self.effect {
-            Effect::Read | Effect::Change => {}
-            Effect::Destroy => command = command.arg(yes),
-            Effect::DestroyByPerson(names) => {
-                let names = names.join(" and --");
-                let help = format!("Go on without a question, except the one about --{names}");
-                command = command.arg(yes.help(help));
-            }
+        if self.effect == Effect::Destroy {
+            command = command.arg(force());
         }
         match self.permissions {
             [] => {}
@@ -281,11 +295,13 @@ impl Command {
         let mut fields = self.fields(matches).map_err(Error::Invalid)?;
         (self.check)(&fields).map_err(|error| Error::Invalid(error.to_string()))?;
         self.check_limits(&fields).map_err(Error::Invalid)?;
-        let can_harm =
-            !matches!(self.effect, Effect::Read | Effect::Change) && !self.is_harmless(&fields);
-        let for_person = self.for_person(&fields);
-        if !for_person.is_empty() || (can_harm && !matches.get_flag("yes")) {
-            self.confirm(&for_person)?;
+        if self.effect == Effect::Destroy && !self.is_harmless(&fields) {
+            let about = first_sentence(self.help);
+            let name = self.name.join(" ");
+            let question = format!("{about}\n{name} may be impossible to undo. Go on?");
+            if !agrees(&question, matches)? {
+                return Err(Error::Invalid("Nothing was sent.".to_owned()));
+            }
         }
         let is_json = matches.get_flag("json");
         let mut listing = Listing::default();
@@ -372,19 +388,6 @@ impl Command {
         Some(is_one_of(value, values))
     }
 
-    /// The arguments that make this request one that only a person can confirm.
-    fn for_person(&self, fields: &Value) -> Vec<&'static str> {
-        let Effect::DestroyByPerson(names) = self.effect else {
-            return Vec::new();
-        };
-        self.arguments
-            .iter()
-            .filter(|own| names.contains(&own.name))
-            .filter(|own| self.sends_harmless(own, fields) == Some(false))
-            .map(|own| own.name)
-            .collect()
-    }
-
     /// What the request has for an argument, also when it comes from `--input`.
     fn sent<'a>(&self, argument: &Argument, fields: &'a Value) -> Option<&'a Value> {
         let parent = match (argument.place, self.call.body) {
@@ -447,31 +450,6 @@ impl Command {
             fields.insert(field.to_owned(), body);
         }
         Ok(fields.into())
-    }
-
-    /// Asks before a change. With arguments in `for_person`, somebody has to see the question.
-    fn confirm(&self, for_person: &[&str]) -> Result<(), Error<()>> {
-        let mut risk = format!("{} may be impossible to undo", self.name.join(" "));
-        let mut way = "Add --yes to go on without a question.";
-        let mut can_ask = std::io::stdin().is_terminal();
-        if !for_person.is_empty() {
-            risk += &format!(", because of --{}", for_person.join(" and --"));
-            way = "A person has to confirm it in a terminal, and --yes doesn't count.";
-            can_ask &= std::io::stderr().is_terminal();
-        }
-        if !can_ask {
-            return Err(Error::Invalid(format!("{risk}. {way}")));
-        }
-        let about = first_sentence(self.help);
-        eprint!("{about}\n{risk}. Go on? [y/N] ");
-        let mut answer = String::new();
-        std::io::stdin()
-            .read_line(&mut answer)
-            .map_err(|error| Error::Invalid(error.to_string()))?;
-        match answer.trim() {
-            "y" | "Y" | "yes" => Ok(()),
-            _ => Err(Error::Invalid("Nothing was sent.".to_owned())),
-        }
     }
 }
 

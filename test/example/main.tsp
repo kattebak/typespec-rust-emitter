@@ -207,12 +207,12 @@ model Visit {
 
 model Trip {
   @harmlessWhen("park", "yard") to?: string;
-  @harmlessWhen(false) @needsPerson forGood?: boolean = false;
+  @harmlessWhen(false) forGood?: boolean = false;
 }
 
 model Home {
-  @harmlessWhen(false) @needsPerson sell?: boolean = false;
-  @harmlessWhen(false) @needsPerson tearDown?: boolean = false;
+  @harmlessWhen(false) sell?: boolean = false;
+  @harmlessWhen(false) tearDown?: boolean = false;
 }
 
 model Checkup {
